@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from forge import (
     buckets,
     chat_api,
+    chat_saves_api,
     compare_api,
     datasets,
     documents,
@@ -75,6 +76,7 @@ def create_app() -> FastAPI:
     api.include_router(compare_api.router)
     api.include_router(plan_api.router)
     api.include_router(chat_api.router)
+    api.include_router(chat_saves_api.router)
     app.include_router(api)
 
     _guard(app)

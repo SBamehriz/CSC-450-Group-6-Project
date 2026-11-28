@@ -364,6 +364,40 @@ function Conversation({ models }: { models: Model[] }) {
     setDraft('');
     follow.current = true;
   };
+
+  const saveChatToServer = async (saved: SavedChat) => {
+    try {
+      const response = await fetch('/api/chat/saves', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(saved),
+      });
+
+      if (!response.ok) {
+        throw new Error(`Server returned ${response.status}`);
+      }
+
+      window.alert('Chat saved to server successfully!');
+    } catch (error) {
+      window.alert(`Could not save chat: ${String(error)}`);
+    }
+  };
+
+  const downloadChat = (saved: SavedChat) => {
+    const content = JSON.stringify(saved, null, 2);
+    const blob = new Blob([content], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `forge-chat-${saved.id}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+
+    URL.revokeObjectURL(url);
+  };
+
   const deleteChat = (id: string) => {
     const selected = history.conversations.find((item) => item.id === id);
 
@@ -402,6 +436,22 @@ function Conversation({ models }: { models: Model[] }) {
                   onClick={() => openChat(saved)}
                 >
                   {saved.title}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={writing}
+                  onClick={() => void saveChatToServer(saved)}
+                >
+                  Save to server
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={writing}
+                  onClick={() => downloadChat(saved)}
+                >
+                  Download
                 </button>
                 <button
                   type="button"

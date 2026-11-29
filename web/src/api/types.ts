@@ -1182,6 +1182,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/chat/saves': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Save Conversation */
+    post: operations['save_conversation_api_chat_saves_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -2773,6 +2790,30 @@ export interface components {
        * Format: date-time
        */
       created_at: string;
+    };
+    /** SavedConversation */
+    SavedConversation: {
+      /**
+       * Id
+       * Format: uuid
+       */
+      id: string;
+      /** Title */
+      title: string;
+      /**
+       * Createdat
+       * Format: date-time
+       */
+      createdAt: string;
+      /**
+       * Updatedat
+       * Format: date-time
+       */
+      updatedAt: string;
+      /** Chat */
+      chat: {
+        [key: string]: unknown;
+      };
     };
     /** ShapeIn */
     ShapeIn: {
@@ -5673,6 +5714,39 @@ export interface operations {
     requestBody: {
       content: {
         'application/json': components['schemas']['ChatRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': unknown;
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  save_conversation_api_chat_saves_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['SavedConversation'];
       };
     };
     responses: {

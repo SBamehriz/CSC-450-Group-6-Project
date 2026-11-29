@@ -45,6 +45,22 @@ const ADVANCED: Line[] = [
 // a fine-tune keeps its base's shape
 const SHAPED: Key[] = ['n_layer', 'd_model', 'n_head', 'ctx_len', 'vocab_size'];
 
+type Method = Plan['method'];
+const WAYS: Record<Method, { name: string; said: string }> = {
+  full: {
+    name: 'Full fine-tuning',
+    said: 'Changes every weight. Learns the most and needs the most memory.',
+  },
+  lora: {
+    name: 'LoRA',
+    said: 'The model stays as it is and small added weights learn. Needs less memory.',
+  },
+  qlora: {
+    name: 'QLoRA',
+    said: 'LoRA on a model packed into four bits a weight. Needs the least memory.',
+  },
+};
+
 function planned(plan: Plan, key: Key): number {
   if (key in plan.shape) return plan.shape[key as keyof Plan['shape']];
   if (key === 'train_tokens') return plan.train_tokens;
@@ -53,6 +69,13 @@ function planned(plan: Plan, key: Key): number {
 }
 
 const UNITS: Record<string, number> = { k: 1e3, m: 1e6, b: 1e9, t: 1e12 };
+
+// small numbers like a learning rate keep their digits
+export function plainNumber(value: number): string {
+  return Number.isInteger(value)
+    ? value.toLocaleString('en-US')
+    : value.toLocaleString('en-US', { maximumSignificantDigits: 4 });
+}
 
 // takes "135M", "2B", "1,000" or "6e-4", null if it's not a number
 export function parseAmount(text: string): number | null {
@@ -108,7 +131,7 @@ function AmountField({
   const id = useId();
   const [draft, setDraft] = useState<string | null>(null);
   const shown =
-    draft ?? (value === null ? '' : compact ? compactNumber(value) : value.toLocaleString('en-US'));
+    draft ?? (value === null ? '' : compact ? compactNumber(value) : plainNumber(value));
   const bad = draft !== null && draft.trim() !== '' && parseAmount(draft) === null;
   const said = bad ? 'Type a number, like 5M or 1,000.' : hint;
   return (
@@ -240,6 +263,40 @@ function Summary({ plan, bucket }: { plan: Plan; bucket: Bucket | null }) {
   );
 }
 
+function Ways({ plan, onPick }: { plan: Plan; onPick: (method: Method) => void }) {
+  return (
+    <fieldset className="planner-ways">
+      <legend className="label">How to fine-tune</legend>
+      <div className="planner-way-list">
+        {plan.methods.map((way) => (
+          <label
+            key={way.method}
+            className={`planner-way${plan.method === way.method ? ' on' : ''}${way.blocked ? ' off' : ''}`}
+          >
+            <input
+              type="radio"
+              name="method"
+              checked={plan.method === way.method}
+              disabled={Boolean(way.blocked)}
+              onChange={() => onPick(way.method)}
+            />
+            <span className="planner-way-name">
+              {WAYS[way.method].name}
+              {plan.suggested === way.method ? <Chip tone="ok">Suggested</Chip> : null}
+            </span>
+            <span className="hint">{WAYS[way.method].said}</span>
+            <span className="hint">
+              {way.blocked ??
+                `About ${gigabytes(way.needed_bytes)} of memory.${way.fits === false ? ' More than is free.' : ''}`}
+            </span>
+          </label>
+        ))}
+      </div>
+      {plan.why.method ? <p className="hint">Suggested because: {plan.why.method}</p> : null}
+    </fieldset>
+  );
+}
+
 export default function TrainPlanner() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
@@ -248,16 +305,21 @@ export default function TrainPlanner() {
   const buckets = useQuery({ queryKey: ['buckets'], queryFn: api.listBuckets });
 
   const [from, setFrom] = useState(params.get('from') ?? '');
+  const [tab, setTab] = useState<'new' | 'tune'>(params.get('from') ? 'tune' : 'new');
   const [bucketId, setBucketId] = useState(params.get('data') ?? '');
   const [by, setBy] = useState<'size' | 'time'>('size');
   const [parameters, setParameters] = useState<number | null>(null);
   const [hours, setHours] = useState<number | null>(null);
   const [mine, setMine] = useState<Partial<Record<Key, number>>>({});
   const [name, setName] = useState<string | null>(null);
+  // null until you pick one, then forge's suggestion is used
+  const [method, setMethod] = useState<Method | null>(null);
 
   const allModels = models.data?.items ?? [];
-  const bases = allModels.filter((m) => m.source === 'forge' && m.ready);
-  const base = bases.find((m) => m.id === from) ?? null;
+  // models made here and imported ones; a LoRA model is tuned from its own base
+  const bases = allModels.filter((m) => m.ready && !m.config?.method);
+  const tuning = tab === 'tune';
+  const base = tuning ? (bases.find((m) => m.id === from) ?? bases[0] ?? null) : null;
   const collections = buckets.data?.items ?? [];
   const bucket = collections.find((b) => b.id === bucketId) ?? collections[0] ?? null;
 
@@ -267,13 +329,16 @@ export default function TrainPlanner() {
     base_model_id: base?.id ?? null,
     device: 'auto',
   };
+  if (base && method) request.method = method;
   if (!base && by === 'size' && parameters) request.parameters = parameters;
   if (!base && by === 'time' && hours) request.hours = hours;
   for (const [key, value] of Object.entries(mine))
     if (!(base && SHAPED.includes(key as Key))) request[key as Key] = value;
 
   // wait for the lists so the first plan knows the collection
-  const [asked, settled] = useSettled(buckets.isPending || models.isPending ? null : request);
+  const nothing = tuning && !base;
+  const waiting = buckets.isPending || models.isPending || nothing;
+  const [asked, settled] = useSettled(waiting ? null : request);
   const plan = useQuery({
     queryKey: ['plan', asked],
     queryFn: () => api.plan(asked as PlanRequest),
@@ -293,7 +358,8 @@ export default function TrainPlanner() {
         name: runName.trim(),
         bucket_id: (bucket as Bucket).id,
         base_model_id: base?.id ?? null,
-        shape: ready.shape,
+        shape: base ? null : ready.shape,
+        method: base ? ready.method : 'full',
         dropout: ready.dropout,
         settings: ready.settings,
         seed: 0,
@@ -329,7 +395,7 @@ export default function TrainPlanner() {
       />
     ));
 
-  const ready = Boolean(bucket && plan.data && current && !plan.data.blockers.length);
+  const ready = Boolean(bucket && plan.data && current && !nothing && !plan.data.blockers.length);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (ready && runName.trim() && plan.data) start.mutate(plan.data);
@@ -348,30 +414,51 @@ export default function TrainPlanner() {
         }
       />
       <form className="card-body stack" onSubmit={submit}>
-        <div className="dataset-form">
-          <label className="field">
-            <span className="label">Start from</span>
-            <select
-              className="input"
-              aria-label="Start from"
-              value={base ? from : ''}
-              onChange={(event) => setFrom(event.target.value)}
+        <div className="seg planner-tabs" role="tablist" aria-label="What to do">
+          {(['new', 'tune'] as const).map((option) => (
+            <button
+              key={option}
+              type="button"
+              role="tab"
+              className={tab === option ? 'on' : undefined}
+              aria-selected={tab === option}
+              onClick={() => setTab(option)}
             >
-              <option value="">A new model</option>
-              {bases.map((m) => (
-                <option key={m.id} value={m.id}>
-                  Fine-tune {m.name} ({compactNumber(m.param_count)} weights)
-                </option>
-              ))}
-            </select>
-            <span className="hint">
-              {base
-                ? `Keeps the size of ${base.name} and learns more.`
-                : 'Or fine-tune a model you trained, to teach it something new.'}
-            </span>
-          </label>
+              {option === 'new' ? 'Train a new model' : 'Fine-tune a model'}
+            </button>
+          ))}
+        </div>
+        {nothing && !models.isPending ? (
+          <Empty
+            title="No model to fine-tune yet"
+            hint="Train a new model or import one first. Then it shows up here."
+          />
+        ) : null}
+        <div className="dataset-form">
+          {base ? (
+            <label className="field">
+              <span className="label">Start from</span>
+              <select
+                className="input"
+                aria-label="Start from"
+                value={base.id}
+                onChange={(event) => {
+                  setFrom(event.target.value);
+                  setMethod(null);
+                }}
+              >
+                {bases.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name} ({compactNumber(m.param_count)} weights
+                    {m.source === 'hub' ? ', imported' : ''})
+                  </option>
+                ))}
+              </select>
+              <span className="hint">Keeps the size of {base.name} and learns more.</span>
+            </label>
+          ) : null}
 
-          {bucket ? (
+          {bucket && (base || !tuning) ? (
             <label className="field">
               <span className="label">Learn from</span>
               <select
@@ -394,7 +481,7 @@ export default function TrainPlanner() {
             </label>
           ) : null}
 
-          {base ? null : (
+          {tuning ? null : (
             <AmountField
               key={by}
               label="How big?"
@@ -443,7 +530,11 @@ export default function TrainPlanner() {
         ) : null}
         {plan.error ? <Notice tone="bad">{plan.error.message}</Notice> : null}
 
-        {plan.data ? (
+        {plan.data && base && plan.data.methods.length ? (
+          <Ways plan={plan.data} onPick={setMethod} />
+        ) : null}
+
+        {plan.data && !nothing ? (
           <div className="planner">
             <div className="stack">
               <h3 className="planner-group">Shape</h3>
@@ -473,7 +564,7 @@ export default function TrainPlanner() {
             </div>
             <Summary plan={plan.data} bucket={bucket} />
           </div>
-        ) : plan.error || !bucket ? null : (
+        ) : plan.error || !bucket || waiting ? null : (
           <p className="muted" role="status">
             Planning…
           </p>

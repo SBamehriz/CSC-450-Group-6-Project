@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { api, ApiError, type Bucket, type Model, type Plan, type Run } from '../api/client';
 import { bucket, open } from '../test-utils';
-import TrainPlanner, { parseAmount } from './TrainPlanner';
+import TrainPlanner, { parseAmount, plainNumber } from './TrainPlanner';
 
 const WHY = {
   parameters: 'A size that suits your collection.',
@@ -15,6 +15,9 @@ const WHY = {
 
 const plan = (over: Partial<Plan> = {}): Plan => ({
   fine_tune: false,
+  method: 'full',
+  methods: [],
+  suggested: null,
   shape: { n_layer: 6, d_model: 256, n_head: 8, ctx_len: 256, vocab_size: 16384 },
   dropout: 0,
   parameters: 4_200_000,
@@ -125,6 +128,7 @@ it('plans with Forge choosing everything, and starts with that plan', async () =
     bucket_id: 'bucket-1',
     base_model_id: null,
     shape: plan().shape,
+    method: 'full',
     dropout: 0,
     settings: plan().settings,
     seed: 0,
@@ -213,7 +217,7 @@ it('keeps the rarer settings under Advanced settings, still editable', async () 
   await waitFor(() => expect(asked(planned)).toMatchObject({ n_head: 4 }));
 });
 
-it('fine-tunes a ready Forge model with its shape fixed', async () => {
+it('fine-tunes a ready model with its shape fixed', async () => {
   vi.spyOn(api, 'listAllModels').mockResolvedValue({
     items: [
       model(),
@@ -227,7 +231,7 @@ it('fine-tunes a ready Forge model with its shape fixed', async () => {
   page('/train?from=model-1');
   await waitFor(() => expect(asked(planned)).toMatchObject({ base_model_id: 'model-1' }));
   expect(await screen.findByText('Set by Letters model, the model it starts from.')).toBeTruthy();
-  expect(screen.queryByRole('option', { name: /Hub model/ })).toBeNull();
+  expect(screen.getByRole('option', { name: /Hub model.*imported/ })).toBeTruthy();
   expect(screen.queryByRole('option', { name: /Untrained model/ })).toBeNull();
   expect(screen.queryByRole('textbox', { name: 'Parameters' })).toBeNull();
   expect(screen.queryByRole('textbox', { name: 'Width' })).toBeNull();
@@ -237,7 +241,49 @@ it('fine-tunes a ready Forge model with its shape fixed', async () => {
   expect(asked(train)).toMatchObject({
     base_model_id: 'model-1',
     name: 'Letters model on Letters',
+    method: 'full',
+    shape: null,
   });
+});
+
+it('offers three ways to fine-tune and sends the one you pick', async () => {
+  vi.spyOn(api, 'listAllModels').mockResolvedValue({
+    items: [
+      model({ id: 'hub-1', name: 'Hub model', source: 'hub' }),
+      model({ id: 'lora-1', name: 'Tuned model', config: { method: 'lora' } }),
+    ],
+    total: 2,
+  });
+  const ways = plan({
+    fine_tune: true,
+    method: 'lora',
+    suggested: 'lora',
+    methods: [
+      { method: 'full', needed_bytes: 9 * 2 ** 30, fits: null, blocked: 'It was imported.' },
+      { method: 'lora', needed_bytes: 2 * 2 ** 30, fits: true, blocked: null },
+      { method: 'qlora', needed_bytes: 2 ** 30, fits: true, blocked: null },
+    ],
+    why: { ...WHY, method: 'Hub model was imported.' },
+  });
+  const planned = vi.spyOn(api, 'plan').mockResolvedValue(ways);
+  const train = vi.spyOn(api, 'train').mockResolvedValue(started);
+  page('/train?from=hub-1');
+  const lora = await screen.findByRole('radio', { name: /^LoRA.*Suggested.*2\.0 GB/ });
+  expect(lora).toHaveProperty('checked', true);
+  expect(screen.getByRole('radio', { name: /^Full fine-tuning/ })).toHaveProperty('disabled', true);
+  expect(screen.getByText('It was imported.')).toBeTruthy();
+  expect(screen.getByText('Suggested because: Hub model was imported.')).toBeTruthy();
+  expect(screen.queryByRole('option', { name: /Tuned model/ })).toBeNull();
+  expect(asked(planned)).not.toHaveProperty('method');
+
+  planned.mockResolvedValue({ ...ways, method: 'qlora' });
+  fireEvent.click(screen.getByRole('radio', { name: /^QLoRA/ }));
+  await waitFor(() => expect(asked(planned)).toMatchObject({ method: 'qlora' }));
+  const go = screen.getByRole('button', { name: 'Start fine-tuning' });
+  await waitFor(() => expect(go).toHaveProperty('disabled', false));
+  fireEvent.click(go);
+  await screen.findByText('Run page');
+  expect(asked(train)).toMatchObject({ base_model_id: 'hub-1', method: 'qlora', shape: null });
 });
 
 it('says when the time is a guess and points to the speed test', async () => {
@@ -280,4 +326,53 @@ it('says when Forge could not plan', async () => {
   vi.spyOn(api, 'plan').mockRejectedValue(new ApiError(422, 'invalid', 'Width is too small.'));
   page();
   expect(await screen.findByText('Width is too small.')).toBeTruthy();
+});
+
+it('keeps the digits of a small number', async () => {
+  expect(plainNumber(0.00045)).toBe('0.00045');
+  expect(plainNumber(32768)).toBe('32,768');
+  expect(plainNumber(0.1)).toBe('0.1');
+  const small = plan();
+  small.settings.learning_rate = 0.00045;
+  vi.spyOn(api, 'plan').mockResolvedValue(small);
+  page();
+  expect(await screen.findByRole('textbox', { name: 'Learning rate' })).toHaveProperty(
+    'value',
+    '0.00045',
+  );
+});
+
+it('has a tab for a new model and a tab for fine-tuning', async () => {
+  vi.spyOn(api, 'listAllModels').mockResolvedValue({
+    items: [model(), model({ id: 'model-2', name: 'Second model' })],
+    total: 2,
+  });
+  const planned = vi.spyOn(api, 'plan').mockResolvedValue(plan());
+  page();
+  expect(await screen.findByRole('textbox', { name: 'Parameters' })).toBeTruthy();
+  expect(screen.queryByLabelText('Start from')).toBeNull();
+  expect(screen.getByRole('tab', { name: 'Train a new model' })).toHaveProperty(
+    'ariaSelected',
+    'true',
+  );
+  planned.mockResolvedValue(plan({ fine_tune: true }));
+  fireEvent.click(screen.getByRole('tab', { name: 'Fine-tune a model' }));
+  await waitFor(() => expect(asked(planned)).toMatchObject({ base_model_id: 'model-1' }));
+  expect(screen.queryByRole('textbox', { name: 'Parameters' })).toBeNull();
+  fireEvent.change(await screen.findByLabelText('Start from'), { target: { value: 'model-2' } });
+  await waitFor(() => expect(asked(planned)).toMatchObject({ base_model_id: 'model-2' }));
+  expect(await screen.findByRole('button', { name: 'Start fine-tuning' })).toBeTruthy();
+});
+
+it('says so when there is no model to fine-tune yet', async () => {
+  const planned = vi.spyOn(api, 'plan').mockResolvedValue(plan());
+  page();
+  await screen.findByRole('textbox', { name: 'Parameters' });
+  const before = planned.mock.calls.length;
+  fireEvent.click(screen.getByRole('tab', { name: 'Fine-tune a model' }));
+  expect(await screen.findByText('No model to fine-tune yet')).toBeTruthy();
+  expect(screen.queryByLabelText('Learn from')).toBeNull();
+  expect(screen.queryByRole('textbox', { name: 'Layers' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Start training' })).toHaveProperty('disabled', true);
+  expect(planned.mock.calls.length).toBe(before);
 });

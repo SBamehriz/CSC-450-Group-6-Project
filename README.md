@@ -45,6 +45,7 @@ uv sync --project server --extra converter
 uv sync --project server --extra train
 uv sync --project server --extra prepare
 uv sync --project server --extra hub
+uv sync --project server --extra lora
 uv sync --project server --extra bench
 ```
 
@@ -109,13 +110,13 @@ The training and validation counts and seed now describe real saved files. The s
 
 ## Training, measuring and comparing
 
-- **Train.** On Train, pick a collection and a size or a time; Forge plans the rest and every number can be changed. To fine-tune, start from a model you trained. The run page shows the loss and validation loss as it trains, the speed and the time left, and has Stop, Resume and the save points. Batches depend only on the seed and the step, so a resumed run ends with exactly the same weights as one that never stopped. Save points are written to a temporary file first and moved into place, so a crash never leaves half of one. The best and the latest are kept. A run that goes NaN, runs out of card memory, fills the disk, or is cut off by the app stopping ends with its own plain reason.
+- **Train.** On Train, pick a collection and a size or a time; Forge plans the rest and every number can be changed. To fine-tune, start from a model you trained or imported, and pick full fine-tuning, LoRA or QLoRA (the lora extra). The run page shows the loss and validation loss as it trains, the speed and the time left, and has Stop, Resume and the save points. Batches depend only on the seed and the step, so a resumed run ends with exactly the same weights as one that never stopped. Save points are written to a temporary file first and moved into place, so a crash never leaves half of one. The best and the latest are kept. A run that goes NaN, runs out of card memory, fills the disk, or is cut off by the app stopping ends with its own plain reason.
 - **Download.** Each save point downloads as a zip with the weights, the model's shape and its vocabulary, after its saved checksum is checked. Export for Hugging Face writes a GPT-2 folder that transformers loads with the same logits.
 - **Settings.** Shows each card's total and free memory and runs a short speed test (under two minutes). The Train page uses it to estimate hours and memory for a size and a training length. Hours come from a speed test of that size, or one of another size scaled by the work per word piece, and the page says which. With no speed test it says so instead of guessing.
 - **Import.** A model from Hugging Face is checked before anything downloads: safetensors only, a config and tokenizer present, the commit pinned, the licence recorded, room on the disk, and whether it fits the card. Each weight file is checked against the hub's sha256.
-- **Compare.** Two models side by side: their size, vocabulary, training and loss, benchmark scores with a 95% interval and the chance level, and the same prompts answered with the same settings and seed. Benchmarks need 100 million parameters (ARC-Challenge and MMLU about 1 billion); below that they are refused with the reason, because the score would be chance-level noise. Bits per byte comes from Measure bits per byte on a run page, or from the Evaluation page, and shows "not measured yet" until it is measured. The same prompts can be typed in or taken from a saved prompt set.
+- **Compare.** Two models side by side: their size, vocabulary, training and loss, benchmark scores with a 95% interval and the chance level, and the same prompts answered with the same settings and seed. There are 45 benchmarks in sets (Quick look, Tiny models, Common sense, Reading and logic, Knowledge, Medicine and law, Other languages, Safety): pick a set or single ones, and a later run keeps the scores of earlier ones. Most need 100 million parameters and the knowledge and medicine ones about 1 billion; below that they are refused with the reason, because the score would be chance-level noise. BLiMP and WikiText run at any size. A run can show solved examples first, lay the questions out as a chat, or only get the questions so a later run needs no internet. On a graphics card the model is held in half precision, so a model twice the size fits. Bits per byte comes from Measure bits per byte on a run page, or from the Evaluation page, and shows "not measured yet" until it is measured. The same prompts can be typed in or taken from a saved prompt set.
 
-Not checked yet: training, speed tests, import and benchmarks on a real graphics card, and import and benchmarks against the real Hugging Face hub. The tests use a stand-in for the card's driver tool and for the hub.
+Benchmarks were run on a real graphics card against the real Hugging Face hub (lm-eval 0.4.13, SmolLM2-135M on a 4 GB card). Not checked yet: training, speed tests and import on a real graphics card, and import against the real Hugging Face hub. The tests use a stand-in for the card's driver tool and for the hub.
 
 ## Training from a terminal
 

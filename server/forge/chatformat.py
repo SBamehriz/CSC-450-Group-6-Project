@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import re
+from collections.abc import Iterator
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import numpy as np
@@ -47,6 +49,42 @@ def render(messages: list[dict], add_generation_prompt: bool = False) -> str:
     # stored like this, then cut into tokens like any text
     text = "".join(f"<|{turn['role']}|>{turn['content']}{END}" for turn in messages)
     return text + "<|assistant|>" if add_generation_prompt else text
+
+
+TURN = re.compile(r"<\|(system|user|assistant)\|>(.*?)<\|end\|>", re.S)
+
+
+def conversations(text: str) -> Iterator[list[dict]]:
+    for part in text.split(EOS):
+        turns = [{"role": role, "content": content} for role, content in TURN.findall(part)]
+        if turns:
+            yield turns
+
+
+def laid_out(tokenizer: Any, messages: list[dict], add_generation_prompt: bool = False) -> str:
+    # an imported model reads a conversation its own way; one with no way gets plain lines
+    if tokenizer.chat_template:
+        return tokenizer.apply_chat_template(
+            messages, add_generation_prompt=add_generation_prompt, tokenize=False
+        )
+    said = "".join(f"{turn['role'].title()}: {turn['content']}\n" for turn in messages)
+    return said + "Assistant:" if add_generation_prompt else said
+
+
+def answers(tokenizer: Any, messages: list[dict]) -> tuple[str, list[tuple[int, int]]]:
+    """A conversation as an imported model reads it, and where each answer sits in it."""
+    text = laid_out(tokenizer, messages)
+    places = []
+    for index, turn in enumerate(messages):
+        if turn["role"] != "assistant":
+            continue
+        before = laid_out(tokenizer, messages[:index], add_generation_prompt=True)
+        upto = laid_out(tokenizer, messages[: index + 1])
+        if not (upto.startswith(before) and text.startswith(upto)):
+            # an odd layout: learn the whole conversation
+            return text, [(0, len(text))]
+        places.append((len(before), len(upto)))
+    return text, places
 
 
 def learned(ids: np.ndarray) -> np.ndarray:

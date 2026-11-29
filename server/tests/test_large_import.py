@@ -41,8 +41,8 @@ def _no_schema(name):
     raise RuntimeError("offline")
 
 
-def start(client, limit):
-    bucket = client.post("/api/buckets", json={"name": "stories"}).json()
+def start(client, limit, start_row=0, bucket=None):
+    bucket = bucket or client.post("/api/buckets", json={"name": "stories"}).json()
     response = client.post(
         f"/api/buckets/{bucket['id']}/import",
         json={
@@ -51,6 +51,7 @@ def start(client, limit):
             "split": "train",
             "text_column": "text",
             "limit": limit,
+            "start_row": start_row,
         },
     )
     assert response.status_code == 201, response.text
@@ -83,6 +84,58 @@ def test_big_import_stops_at_its_limit(client, db):
     bucket, job = start(client, 70_000)
     assert job["status"] == "completed", job
     assert job["progress"]["processed"] == 70_000
+
+
+def _all_text(db, data_dir, bucket):
+    documents = db.scalars(select(Document).where(Document.bucket_id == uuid.UUID(bucket["id"])))
+    return [
+        (document, (data_dir / "files" / document.text_uri).read_text(encoding="utf-8"))
+        for document in documents
+    ]
+
+
+def test_an_import_can_start_at_a_chosen_row(client, db, data_dir, monkeypatch):
+    fetched = []
+    real_download = dataset_import.download
+
+    def counted(url, path):
+        fetched.append(url)
+        real_download(url, path)
+
+    monkeypatch.setattr(dataset_import, "download", counted)
+    bucket, job = start(client, 30_000, start_row=70_000)
+    assert job["status"] == "completed", job
+    assert job["progress"]["processed"] == 30_000
+    read = _all_text(db, data_dir, bucket)
+    text = "".join(words for _, words in read)
+    assert "story 70000 had" in text and "story 99999 had" in text
+    assert "story 69999 had" not in text and "story 100000 had" not in text
+    assert "rows 70000 to" in sorted(document.source_note for document, _ in read)[0]
+    assert fetched == ["https://hub/0.parquet", "https://hub/1.parquet"]
+
+    # a file whose row count is known is skipped without a download
+    fetched.clear()
+    monkeypatch.setattr(dataset_import, "_row_count", lambda url: ROWS // 2)
+    _, job = start(client, 5, start_row=ROWS // 2, bucket={"id": bucket["id"]})
+    assert job["status"] == "completed", job
+    assert fetched == ["https://hub/1.parquet"]
+
+
+def test_the_next_part_of_a_dataset_brings_no_row_twice(client, db, data_dir):
+    bucket, job = start(client, 60_000)
+    assert job["status"] == "completed", job
+    _, job = start(client, None, start_row=60_000, bucket=bucket)
+    assert job["status"] == "completed", job
+    assert job["progress"]["processed"] == ROWS - 60_000
+    text = "".join(words for _, words in _all_text(db, data_dir, bucket))
+    for index in (0, 59_999, 60_000, ROWS - 1):
+        assert text.count(f"story {index} had") == 1, index
+
+
+def test_a_start_row_past_the_end_says_so(client, db):
+    _, job = start(client, 10, start_row=ROWS + 5)
+    assert job["status"] == "failed", job
+    assert "only has" in job["error"]
 
 
 def test_a_small_import_keeps_one_row_per_file(client, db):
@@ -120,9 +173,9 @@ def test_no_parquet_copy_falls_back_to_rows_and_waits_when_told_to(client, monke
             return b'{"rows": [{"row_idx": 0, "row": {"text": "A short story."}}]}'
 
     monkeypatch.setattr(dataset_import.urllib.request, "urlopen", Rows)
-    _, job = start(client, 1)
+    _, job = start(client, 1, start_row=40)
     assert job["status"] == "completed", job
-    assert len(asked) == 2 and all("/rows?" in url for url in asked)
+    assert len(asked) == 2 and all("/rows?" in url and "offset=40&" in url for url in asked)
 
 
 def test_cancelled_big_import_leaves_no_download_behind(client, db, data_dir, monkeypatch):

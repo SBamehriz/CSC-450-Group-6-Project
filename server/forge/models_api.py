@@ -34,6 +34,7 @@ from forge.train.presets import (
     count_params,
     explain_shape_error,
     training_memory,
+    tuned_with,
     validate,
 )
 
@@ -318,6 +319,15 @@ def delete_model(
             f"{referencing_runs} training run(s)."
         )
         raise ApiError(409, "model_in_use", msg)
+
+    for made in session.scalars(select(Model).where(Model.parent_id == model_id)):
+        if tuned_with(made.config):
+            raise ApiError(
+                409,
+                "model_in_use",
+                f"{made.name} is a LoRA model made from {model.name}, and it stops working "
+                f"without it. Delete {made.name} first.",
+            )
 
     folder = get_settings().data_dir / model.artifact_uri if model.artifact_uri else None
     unload_models(model_id)

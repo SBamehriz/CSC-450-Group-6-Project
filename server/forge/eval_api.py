@@ -433,6 +433,8 @@ def create_bpb_evaluation(
         "model_source": model_source,
         "checkpoint_id": str(payload.checkpoint_id) if payload.checkpoint_id else None,
     }
+    if payload.sample_bytes:
+        settings_dict["sample_bytes"] = payload.sample_bytes
 
     bpb_eval = BpbEvaluation(
         id=eval_id,
@@ -469,6 +471,8 @@ def create_bpb_evaluation(
             "checkpoint_id": str(payload.checkpoint_id) if payload.checkpoint_id else None,
             "dataset_id": str(dataset.id),
             "ctx_len": payload.ctx_len or 512,
+            "sample_bytes": payload.sample_bytes,
+            "device": payload.device,
         },
         progress={"current": 0, "total": 1, "stage": "Queued"},
     )

@@ -97,6 +97,48 @@ def estimate_vram_bytes(config: ModelConfig, micro_batch_seqs: int = 8) -> int:
     return sum(training_memory(config, micro_batch_seqs).values())
 
 
+TUNING = ("lora", "qlora")
+LORA_RANK = 16
+LORA_ALPHA = 2 * LORA_RANK
+# four bits a weight, plus what is kept beside them
+FOUR_BIT_BYTES = 0.6
+
+
+def tuned_with(config: dict) -> str | None:
+    """lora or qlora for a model that is small added weights on another model."""
+    method = config.get("method")
+    return method if method in TUNING else None
+
+
+def loose(n_layer: int, d_model: int, n_head: int, ctx_len: int, vocab_size: int) -> ModelConfig:
+    # an imported model may not list its heads; the sums only need them to divide the width
+    heads = n_head if n_head > 0 and d_model % n_head == 0 else 1
+    return ModelConfig(n_layer, d_model, heads, ctx_len, vocab_size)
+
+
+def lora_params(config: ModelConfig, rank: int = LORA_RANK) -> int:
+    # two thin matrices beside each big one in a block
+    return 16 * config.d_model * rank * config.n_layer
+
+
+def tuning_memory(
+    config: ModelConfig, parameters: int, micro_batch_seqs: int, method: str
+) -> dict[str, int]:
+    full = training_memory(config, micro_batch_seqs)
+    embeddings = min(parameters, (config.vocab_size + config.ctx_len) * config.d_model)
+    weights = 4 * parameters
+    if method == "qlora":
+        weights = 4 * embeddings + int(FOUR_BIT_BYTES * (parameters - embeddings))
+    return {
+        "weights": weights,
+        "added_weights": TRAINED_BYTES * lora_params(config),
+        "activations": full["activations"],
+        "attention": full["attention"],
+        "logits": full["logits"],
+        "cuda_context": CUDA_CONTEXT_BYTES,
+    }
+
+
 def explain_shape_error(
     n_layer: int,
     d_model: int,

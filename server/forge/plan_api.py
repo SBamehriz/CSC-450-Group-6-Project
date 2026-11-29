@@ -15,7 +15,15 @@ from forge.measuring import pick_checkpoint
 from forge.models import Bucket, Dataset, DatasetBuild, Document, Job, Model, Run, Tokenizer
 from forge.schemas import JobPayload, JobProgress, PlanOut, PlanRequest, RunOut, TrainCreate
 from forge.train import plan as planner
-from forge.train.presets import MAX_VOCAB, ModelConfig, count_params, validate
+from forge.train.presets import (
+    LORA_ALPHA,
+    LORA_RANK,
+    MAX_VOCAB,
+    ModelConfig,
+    count_params,
+    tuned_with,
+    validate,
+)
 
 router = APIRouter(tags=["training"])
 
@@ -47,20 +55,34 @@ def start_training(session: Session, payload: TrainCreate) -> Run:
             409, "name_taken", f"A model called {name!r} already exists. Choose another name."
         )
     _check_text(session, bucket)
+    method = payload.method
     if payload.base_model_id:
-        base, start, vocabulary = _base(session, payload.base_model_id)
+        base, start, vocabulary = _base(session, payload)
+        imported = base.source == "hub"
+        how = "" if method == "full" else f" with {planner.WAYS[method]}"
         model = Model(
             name=name,
-            description=f"Fine-tuned from {base.name} on {bucket.name}.",
+            description=f"Fine-tuned from {base.name} on {bucket.name}{how}.",
             n_layer=base.n_layer,
             d_model=base.d_model,
             n_head=base.n_head,
-            ctx_len=base.ctx_len,
+            ctx_len=min(base.ctx_len, planner.IMPORTED_WINDOW) if imported else base.ctx_len,
             vocab_size=base.vocab_size,
             dropout=payload.dropout,
             param_count=base.param_count,
             parent_id=base.id,
-            chat=bucket.kind == "chat",
+            chat=bucket.kind == "chat" or (imported and base.chat),
+        )
+        if method != "full":
+            model.config = {
+                "method": method,
+                "rank": LORA_RANK,
+                "alpha": LORA_ALPHA,
+                "base": {"model_id": str(base.id), "checkpoint_id": str(start) if start else None},
+            }
+    elif method != "full":
+        raise ApiError(
+            422, "method_needs_base", f"{planner.WAYS[method]} tunes a model that exists."
         )
     else:
         config = _config(payload)
@@ -163,6 +185,7 @@ def start_training(session: Session, payload: TrainCreate) -> Run:
         "settings": settings.model_dump(),
         # to tell what the run is waiting on
         "prepare_jobs": [str(job.id) for job in queued],
+        "method": method,
     }
     if payload.base_model_id and bucket.kind == "chat":
         # the trainer learns only the assistant's words
@@ -173,7 +196,7 @@ def start_training(session: Session, payload: TrainCreate) -> Run:
         dataset_id=snapshot.id,
         build_id=build.id,
         init_checkpoint_id=start,
-        seed=payload.seed,
+        seed=payload.seed or _earlier_runs(session, build.id),
         device=payload.device,
         batch_size=settings.batch_size,
         learning_rate=settings.learning_rate,
@@ -185,6 +208,11 @@ def start_training(session: Session, payload: TrainCreate) -> Run:
     session.commit()
     runs_api._queue(session, run, resume=False)
     return run
+
+
+def _earlier_runs(session: Session, build_id: uuid.UUID) -> int:
+    # a later run on the same training set gets another seed, so it reads other pieces of it
+    return session.scalar(select(func.count(Run.id)).where(Run.build_id == build_id)) or 0
 
 
 def _config(payload: TrainCreate) -> ModelConfig:
@@ -221,18 +249,27 @@ def _check_text(session: Session, bucket: Bucket) -> None:
         )
 
 
-def _base(session: Session, model_id: uuid.UUID) -> tuple[Model, uuid.UUID, Tokenizer]:
+def _base(session: Session, payload: TrainCreate) -> tuple[Model, uuid.UUID | None, Tokenizer]:
     """The model to fine-tune, the save point to start from, and its vocabulary."""
-    base = session.get(Model, model_id)
+    base = session.get(Model, payload.base_model_id)
     if base is None:
         raise ApiError(404, "not_found", "The model to fine-tune no longer exists.")
-    if base.source != "forge":
+    if tuned_with(base.config):
         raise ApiError(
             409,
-            "hub_base",
-            f"{base.name} came from the Hugging Face hub. Fine-tuning starts from a model "
-            "trained in Forge.",
+            "lora_base",
+            f"{base.name} is a LoRA model. Fine-tune the model it was made from.",
         )
+    method = payload.method
+    problem = planner.unusable(method, base, planner.computer(payload.device)[0])
+    if problem:
+        raise ApiError(
+            409,
+            "hub_base" if method == "full" else "method_unusable",
+            f"{planner.WAYS[method]} can't be used here. {problem}",
+        )
+    if base.source == "hub":
+        return base, None, _their_vocabulary(session, base)
     start = pick_checkpoint(session, base.id)
     vocabulary_id = base.tokenizer_id
     if vocabulary_id is None and start is not None:
@@ -246,6 +283,33 @@ def _base(session: Session, model_id: uuid.UUID) -> tuple[Model, uuid.UUID, Toke
     if start is None or vocabulary is None or vocabulary.status != "ready":
         raise ApiError(409, "base_untrained", f"{base.name} has no save point yet. Train it first.")
     return base, start.id, vocabulary
+
+
+def _their_vocabulary(session: Session, base: Model) -> Tokenizer:
+    """The vocabulary an imported model came with, listed so a training set can use it."""
+    file = f"{base.artifact_uri}/tokenizer.json"
+    if not base.artifact_uri or not (get_settings().data_dir / file).is_file():
+        raise ApiError(
+            409, "base_missing", f"{base.name} has no files on this computer. Import it again."
+        )
+    listed = session.scalar(
+        select(Tokenizer).where(Tokenizer.artifact_uri == file, Tokenizer.status == "ready")
+    )
+    if listed is not None:
+        return listed
+    listed = Tokenizer(
+        name=_free_name(session, Tokenizer, f"{base.name} vocabulary"),
+        dataset_name=base.name,
+        # the table keeps this under 65,536; the real size is in vocab_size
+        requested_vocab_size=max(257, min(base.vocab_size, MAX_VOCAB)),
+        vocab_size=base.vocab_size,
+        trained_on={"hub_model_id": str(base.id)},
+        artifact_uri=file,
+        status="ready",
+    )
+    session.add(listed)
+    session.flush()
+    return listed
 
 
 def _ready_snapshot(session: Session, bucket: Bucket) -> Dataset | None:

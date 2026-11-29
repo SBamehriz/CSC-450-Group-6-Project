@@ -63,6 +63,7 @@ export default function ImportDatasetPanel({ bucketId, onImportQueued }: ImportD
   const [selectedTextColumn, setSelectedTextColumn] = useState('');
   const [importLimit, setImportLimit] = useState(500);
   const [wholeSplit, setWholeSplit] = useState(true);
+  const [startRow, setStartRow] = useState(0);
   const [trackedJobId, setTrackedJobId] = useState<string | null>(null);
 
   // Poll background jobs to track active or recent import jobs for this collection
@@ -126,6 +127,7 @@ export default function ImportDatasetPanel({ bucketId, onImportQueued }: ImportD
       split: string;
       text_column: string;
       limit?: number;
+      start_row: number;
     }) => api.importDataset(bucketId, params),
     onSuccess: (job) => {
       setTrackedJobId(job.id);
@@ -176,9 +178,10 @@ export default function ImportDatasetPanel({ bucketId, onImportQueued }: ImportD
       text_column: selectedTextColumn,
       // no limit is the whole split
       ...(wholeSplit ? {} : { limit: importLimit }),
+      start_row: startRow,
     });
   };
-  const rows = wholeSplit ? (splitRows ?? 0) : importLimit;
+  const rows = wholeSplit ? Math.max(0, (splitRows ?? 0) - startRow) : importLimit;
   const textColumns = currentConfigObj?.text_columns ?? [];
   const chatColumns = currentConfigObj?.chat_columns ?? [];
   const columnChoices =
@@ -343,6 +346,26 @@ export default function ImportDatasetPanel({ bucketId, onImportQueued }: ImportD
                   />
                 )}
               </fieldset>
+
+              <label className="field">
+                <span className="label">Start at row</span>
+                <input
+                  type="number"
+                  className="input"
+                  aria-label="Start at row"
+                  min={0}
+                  value={startRow}
+                  disabled={importMutation.isPending || isImportRunning}
+                  onChange={(event) => {
+                    const val = Number.parseInt(event.target.value, 10);
+                    setStartRow(Number.isNaN(val) ? 0 : Math.max(0, val));
+                  }}
+                />
+                <span className="hint">
+                  0 starts at the beginning. To add the next part of a dataset, type how many rows
+                  you already imported.
+                </span>
+              </label>
               {rows > MOST_FILES ? (
                 <p className="muted" style={{ margin: 0 }}>
                   About {Math.ceil(rows / MOST_FILES).toLocaleString()} rows go in each file, so the

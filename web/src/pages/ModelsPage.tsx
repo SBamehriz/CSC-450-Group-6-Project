@@ -204,6 +204,7 @@ export default function ModelsPage() {
                           {m.parent_id ? (
                             <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.85em' }}>
                               Fine-tuned from {m.parent_name ?? 'another model'}
+                              {lora(m) ? ` with ${lora(m)}. It needs that model to work.` : ''}
                             </p>
                           ) : null}
                           {m.description ? (
@@ -253,7 +254,7 @@ export default function ModelsPage() {
                                 Chat
                               </Link>
                             ) : null}
-                            {m.ready && m.source === 'forge' ? (
+                            {m.ready && !lora(m) ? (
                               <Link className="btn btn-sm" to={`/train?from=${m.id}`}>
                                 Fine-tune
                               </Link>
@@ -572,6 +573,11 @@ function hubFacts(model: Model): { license: string; commit: string } | null {
   if (model.source !== 'hub') return null;
   const hub = (model.config?.hub ?? {}) as { license?: string; commit?: string };
   return { license: hub.license ?? 'unknown', commit: (hub.commit ?? 'unknown').slice(0, 7) };
+}
+
+function lora(m: Model): string | null {
+  const method = m.config?.method;
+  return method === 'lora' ? 'LoRA' : method === 'qlora' ? 'QLoRA' : null;
 }
 
 // each fine-tune right under the model it came from

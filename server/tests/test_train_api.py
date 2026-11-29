@@ -125,6 +125,22 @@ def test_the_count_of_a_collection_is_a_guess_again_after_text_is_added(client, 
     assert exact and recounted > counted
 
 
+def test_a_later_run_on_the_same_text_reads_other_pieces(client, db, tmp_path):
+    bucket = add_source(client)
+    first = create(client, bucket).json()
+    assert jobs.run_pending() == 4
+    second = create(client, bucket, name="second").json()
+    assert (first["seed"], second["seed"]) == (0, 1)
+    assert create(client, bucket, name="third", seed=5).json()["seed"] == 5
+
+    np.arange(10_000, dtype="<u2").tofile(tmp_path / "train.bin")
+    text = trainer.TokenFile(tmp_path / "train.bin")
+    again, _ = trainer.train_batch(text, 16, first["seed"], 0, 4)
+    same, _ = trainer.train_batch(text, 16, first["seed"], 0, 4)
+    other, _ = trainer.train_batch(text, 16, second["seed"], 0, 4)
+    assert np.array_equal(again, same) and not np.array_equal(again, other)
+
+
 def test_a_run_needs_text_a_free_name_and_a_good_shape(client, db):
     empty = client.post("/api/buckets", json={"name": "empty"}).json()
     assert create(client, empty).json()["error"]["code"] == "no_text"

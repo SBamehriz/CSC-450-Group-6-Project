@@ -185,8 +185,13 @@ def load_native_model(session: Session, model_id: uuid.UUID, checkpoint_id: uuid
 
     import torch
 
-    from forge.measuring import pick_checkpoint
+    from forge.measuring import load, pick_checkpoint
     from forge.train.model import GPT
+    from forge.train.presets import tuned_with
+
+    if tuned_with(model_record.config):
+        # a LoRA model is scored whole, with its added weights folded in
+        return load(model_id, checkpoint_id, "cpu").model, tokenizer, model_record
 
     # a model with no trained weights would only score noise, so refuse it
     ckpt = session.get(Checkpoint, checkpoint_id) if checkpoint_id else None
@@ -259,6 +264,7 @@ def score_text_with_native_model(
     stride = max(1, window_size // 2)
 
     last_scored_idx = 0  # 0-indexed in token_ids
+    where = next(model.parameters()).device
 
     with torch.no_grad():
         start = 0
@@ -267,7 +273,7 @@ def score_text_with_native_model(
             if len(chunk) < 2:
                 break
 
-            chunk_tensor = torch.tensor([chunk], dtype=torch.long)
+            chunk_tensor = torch.tensor([chunk], dtype=torch.long, device=where)
             out = model(chunk_tensor, chunk_tensor) if _is_ours(model) else model(chunk_tensor)
             if hasattr(out, "logits"):
                 logits = out.logits
@@ -397,6 +403,15 @@ def execute_bpb_eval_job(job_id: uuid.UUID) -> None:
                 ctx_len = model_record.ctx_len
                 tokenizer_id_str = tokenizer.identity
 
+        if payload.get("device") in ("auto", "cuda") and model is not None:
+            import torch
+
+            if torch.cuda.is_available():
+                heavy: Any = model
+                model = heavy.to("cuda")
+        # None reads all of the text
+        left = payload.get("sample_bytes")
+
         # Score documents
         docs = list(_iter_validation_documents(dataset, val_path))
         total_docs = len(docs)
@@ -412,6 +427,11 @@ def execute_bpb_eval_job(job_id: uuid.UUID) -> None:
                     raise Canceled()
 
             text = doc.get("text", "")
+            if left is not None:
+                if left <= 0:
+                    break
+                text = text.encode("utf-8")[:left].decode("utf-8", "ignore")
+                left -= len(text.encode("utf-8"))
             doc_nll, doc_tokens, doc_bytes = score_text_with_native_model(
                 model, tokenizer, text, ctx_len
             )

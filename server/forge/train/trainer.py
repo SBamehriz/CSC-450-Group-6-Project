@@ -6,7 +6,7 @@ import math
 import os
 import time
 import uuid
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -21,28 +21,58 @@ from forge.db import get_engine, open_session
 from forge.gpu import free_gpu_memory
 from forge.jobs import Canceled, JobFailed, report
 from forge.models import Checkpoint, DatasetBuild, Job, MetricPoint, Model, Run
+from forge.train.lora import Tuned, tuned
 from forge.train.metrics import MetricBuffer
 from forge.train.model import GPT
-from forge.train.presets import ModelConfig, training_memory
+from forge.train.presets import (
+    CUDA_CONTEXT_BYTES,
+    ModelConfig,
+    loose,
+    training_memory,
+    tuned_with,
+    tuning_memory,
+)
 from forge.train.settings import TrainSettings, learning_rate
 
 CHECKPOINT_FORMAT = "forge-gpt-v1"
+# a save point with only the added weights of a LoRA model
+LORA_FORMAT = "forge-lora-v1"
 REPORT_EVERY = 5
 SAVE_EVERY_S = 3600
 
 
 class TokenFile:
-    """Read-only view of one split's uint16 token file."""
+    """Read-only view of one split's token file."""
 
-    def __init__(self, path: Path) -> None:
-        if not path.is_file():
-            raise JobFailed(
-                f"The training set file {path.name} is missing. Make the training set again."
-            )
-        self.tokens = np.memmap(path, dtype="<u2", mode="r")
+    def __init__(self, path: Path, kind: str = "<u2", learn: Path | None = None) -> None:
+        for file in (path, learn):
+            if file is not None and not file.is_file():
+                raise JobFailed(
+                    f"The training set file {file.name} is missing. Make the training set again."
+                )
+        self.tokens = np.memmap(path, dtype=kind, mode="r")
+        # one byte per token, 1 where an imported model learns an answer
+        self.learn = np.memmap(learn, dtype="u1", mode="r") if learn else None
 
     def __len__(self) -> int:
         return int(self.tokens.shape[0])
+
+    def rows(self, starts, window: int) -> tuple[np.ndarray, np.ndarray]:
+        cut = np.stack(
+            [np.asarray(self.tokens[s : s + window + 1], dtype=np.int64) for s in starts]
+        )
+        x, y = cut[:, :-1], cut[:, 1:]
+        if self.learn is not None:
+            keep = np.stack([self.learn[s + 1 : s + window + 1] for s in starts])
+            y = np.where(keep == 1, y, -1)
+        return x, y
+
+
+def split_file(folder: Path, manifest: dict, split: str) -> TokenFile:
+    entry = manifest["splits"][split]
+    kind = "<u4" if manifest.get("format") == "forge-uint32-le-v1" else "<u2"
+    learn = folder / entry["learn"] if entry.get("learn") else None
+    return TokenFile(folder / entry["file"], kind, learn)
 
 
 def window_for(train: TokenFile, ctx_len: int) -> int:
@@ -58,8 +88,7 @@ def train_batch(
     # the whole step's batch, from the seed and the step only, however it is cut into passes
     rng = np.random.default_rng([seed, step])
     starts = rng.integers(0, len(train) - window, size=size)
-    rows = np.stack([np.asarray(train.tokens[s : s + window + 1], dtype=np.int64) for s in starts])
-    return rows[:, :-1], rows[:, 1:]
+    return train.rows(starts, window)
 
 
 def learned_only(x: np.ndarray, y: np.ndarray) -> np.ndarray:
@@ -75,11 +104,7 @@ def validation_batches(validation: TokenFile, window: int, max_tokens: int, size
     count = max(1, min(max_tokens // window, (len(validation) - 1) // window))
     starts = [i * window for i in range(count)]
     for first in range(0, len(starts), size):
-        chunk = starts[first : first + size]
-        rows = np.stack(
-            [np.asarray(validation.tokens[s : s + window + 1], dtype=np.int64) for s in chunk]
-        )
-        yield rows[:, :-1], rows[:, 1:]
+        yield validation.rows(starts[first : first + size], window)
 
 
 def free_card_memory() -> int | None:
@@ -89,14 +114,38 @@ def free_card_memory() -> int | None:
     return min(int(torch.cuda.mem_get_info(i)[0]) for i in range(torch.cuda.device_count()))
 
 
-def pick_micro_batch(config: ModelConfig, batch_size: int, device: str, cards: int = 1) -> int:
+def needed_memory(
+    config: ModelConfig, size: int, cards: int, parameters: int, method: str | None
+) -> int:
+    # what one card is expected to hold for a pass of this many sequences
+    share = math.ceil(size / max(1, cards))
+    if method:
+        return sum(tuning_memory(config, parameters, share, method).values())
+    return sum(training_memory(config, share).values())
+
+
+def peak_memory(device: str) -> int | None:
+    # the most one card has held for this run so far, as PyTorch counts it
+    if device != "cuda":
+        return None
+    return max(int(torch.cuda.max_memory_reserved(i)) for i in range(torch.cuda.device_count()))
+
+
+def pick_micro_batch(
+    config: ModelConfig,
+    batch_size: int,
+    device: str,
+    cards: int = 1,
+    parameters: int = 0,
+    method: str | None = None,
+) -> int:
     if device != "cuda":
         return min(batch_size, 8) if batch_size % min(batch_size, 8) == 0 else 1
     free = free_card_memory() or 0
     for size in range(batch_size, 0, -1):
         if batch_size % size:
             continue
-        if sum(training_memory(config, math.ceil(size / cards)).values()) <= free * 0.9:
+        if needed_memory(config, size, cards, parameters, method) <= free * 0.9:
             return size
     return 1
 
@@ -198,14 +247,25 @@ def save_point(
         scored = [r for r in rows if r.val_loss is not None and math.isfinite(r.val_loss)]
         best = min(scored, key=lambda r: (r.val_loss, -r.step)) if scored else None
         latest = max(rows, key=lambda r: r.step)
+        keep = {latest.id, best.id if best else None} | _held(session, run_id)
         for other in rows:
             other.is_best = best is not None and other.id == best.id
-            if other.id not in {latest.id, best.id if best else None}:
+            if other.id not in keep:
                 (get_settings().data_dir / other.uri).unlink(missing_ok=True)
                 session.delete(other)
         session.commit()
         session.refresh(row)
         return row
+
+
+def _held(session: Session, run_id: uuid.UUID) -> set[uuid.UUID]:
+    # a save point a LoRA model sits on has to stay
+    run = session.get(Run, run_id)
+    made = (
+        session.scalars(select(Model.config).where(Model.parent_id == run.model_id)) if run else []
+    )
+    told = [(config.get("base") or {}).get("checkpoint_id") for config in made]
+    return {uuid.UUID(one) for one in told if one}
 
 
 def _set_run(run_id: uuid.UUID, **values) -> None:
@@ -225,7 +285,7 @@ def _time_is_up(run_id: uuid.UUID, began: float) -> bool:
 
 
 def _evaluate(
-    model: GPT,
+    model: torch.nn.Module,
     validation: TokenFile,
     window: int,
     settings: TrainSettings,
@@ -323,14 +383,33 @@ def _train(job_id: uuid.UUID) -> dict:
         if build is None or build.status != "ready" or not build.manifest_uri:
             raise JobFailed(_not_ready(session, run))
         settings = TrainSettings.model_validate(run.hyperparams.get("settings", {}))
-        config = ModelConfig(
-            n_layer=model_row.n_layer,
-            d_model=model_row.d_model,
-            n_head=model_row.n_head,
-            ctx_len=model_row.ctx_len,
-            vocab_size=model_row.vocab_size,
-            dropout=model_row.dropout,
+        # lora or qlora: small added weights on a model that stays frozen
+        method = tuned_with(model_row.config)
+        added, model_name, parameters = (
+            dict(model_row.config),
+            model_row.name,
+            model_row.param_count,
         )
+        if method:
+            config = replace(
+                loose(
+                    model_row.n_layer,
+                    model_row.d_model,
+                    model_row.n_head,
+                    model_row.ctx_len,
+                    model_row.vocab_size,
+                ),
+                dropout=model_row.dropout,
+            )
+        else:
+            config = ModelConfig(
+                n_layer=model_row.n_layer,
+                d_model=model_row.d_model,
+                n_head=model_row.n_head,
+                ctx_len=model_row.ctx_len,
+                vocab_size=model_row.vocab_size,
+                dropout=model_row.dropout,
+            )
         seed, asked_device = run.seed, run.device
         manifest_path = get_settings().data_dir / build.manifest_uri
         checkpoint = latest_checkpoint(session, run_id) if resume else None
@@ -353,30 +432,40 @@ def _train(job_id: uuid.UUID) -> dict:
             "the same vocabulary as the training set."
         )
     folder = manifest_path.parent
-    train_file = TokenFile(folder / manifest["splits"]["train"]["file"])
-    validation_file = TokenFile(folder / manifest["splits"]["validation"]["file"])
+    train_file = split_file(folder, manifest, "train")
+    validation_file = split_file(folder, manifest, "validation")
     window = window_for(train_file, config.ctx_len)
+    # an imported model's training set already marks the answers to learn
+    chat = chat and train_file.learn is None
 
     device = pick_device(asked_device)
     dtype = torch.bfloat16 if device == "cuda" and real_bf16() else None
-    cards = card_count(device)
+    # the added weights train on one card
+    cards = min(card_count(device), 1) if method else card_count(device)
     micro = settings.micro_batch_size or pick_micro_batch(
-        config, settings.batch_size, device, max(1, cards)
+        config, settings.batch_size, device, max(1, cards), parameters if method else 0, method
     )
     if settings.batch_size % micro:
         micro = 1
     accumulation = settings.batch_size // micro
 
+    if device == "cuda":
+        for card in range(torch.cuda.device_count()):
+            torch.cuda.reset_peak_memory_stats(card)
     torch.manual_seed(seed)
-    model = GPT(config).to(device)
+    model: GPT | Tuned
+    if method:
+        model = tuned(added, model_name, config.dropout, device, dtype)
+    else:
+        model = GPT(config).to(device)
     # two or more cards split each pass; save points keep the plain model's weights
     runner: torch.nn.Module = model
-    if cards > 1:
+    if cards > 1 and isinstance(model, GPT):
         model.autocast_dtype = dtype
         runner = torch.nn.DataParallel(model)
     optimizer = model.configure_optimizer(settings.learning_rate, settings.weight_decay)
     start_step, tokens_seen = 0, 0
-    if start is not None:
+    if start is not None and not method:
         try:
             # only the weights: a fine-tune starts with a fresh optimizer
             model.load_state_dict(load_checkpoint(start)["model"])
@@ -407,6 +496,21 @@ def _train(job_id: uuid.UUID) -> dict:
         "cards": cards,
         "card_names": [torch.cuda.get_device_name(i) for i in range(cards)],
     }
+
+    def planned() -> None:
+        if device == "cuda":
+            facts["planned_memory_bytes"] = (
+                needed_memory(config, micro, cards, parameters, method) - CUDA_CONTEXT_BYTES
+            )
+
+    def memory() -> dict:
+        peak = peak_memory(device)
+        if peak is None or peak == facts.get("peak_memory_bytes"):
+            return {}
+        facts["peak_memory_bytes"] = peak
+        return {"metrics": dict(facts)}
+
+    planned()
     _set_run(
         run_id,
         status="running",
@@ -423,7 +527,7 @@ def _train(job_id: uuid.UUID) -> dict:
 
     def state_now() -> dict:
         return {
-            "format": CHECKPOINT_FORMAT,
+            "format": LORA_FORMAT if method else CHECKPOINT_FORMAT,
             "model": model.state_dict(),
             "optimizer": optimizer.state_dict(),
             "step": step,
@@ -493,6 +597,7 @@ def _train(job_id: uuid.UUID) -> dict:
                     gc.collect()
                     free_gpu_memory()
                     facts["micro_batch_size"] = micro
+                    planned()
                     _set_run(run_id, metrics=dict(facts))
                 if not learned:
                     # nothing to learn in this step, so no update
@@ -525,6 +630,7 @@ def _train(job_id: uuid.UUID) -> dict:
                         loss=total,
                         eval_loss=last_val,
                         tokens_per_sec=speed,
+                        **memory(),
                     )
                 step = done
                 due = time.perf_counter() - saved_at >= SAVE_EVERY_S
@@ -542,7 +648,14 @@ def _train(job_id: uuid.UUID) -> dict:
         if "out of memory" in str(problem).lower():
             raise _oom(step + 1, micro) from problem
         raise
-    _set_run(run_id, current_step=step, tokens_seen=tokens_seen, loss=last_loss, eval_loss=last_val)
+    _set_run(
+        run_id,
+        current_step=step,
+        tokens_seen=tokens_seen,
+        loss=last_loss,
+        eval_loss=last_val,
+        **memory(),
+    )
     report(job_id, step, settings.max_steps, "Finished")
     return {
         "run_id": str(run_id),

@@ -5,6 +5,7 @@ import os
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from importlib.util import find_spec
 from typing import Literal
 
 from sqlalchemy import func, select
@@ -14,12 +15,24 @@ from forge import gpu
 from forge.measure_api import work_per_token
 from forge.measuring import pick_checkpoint
 from forge.models import Bucket, Dataset, DatasetBuild, Document, Model, SpeedTest
-from forge.schemas import PlanData, PlanMemory, PlanOut, PlanRequest, PlanTime, ShapeIn
+from forge.schemas import (
+    Method,
+    PlanData,
+    PlanMemory,
+    PlanMethod,
+    PlanOut,
+    PlanRequest,
+    PlanTime,
+    ShapeIn,
+)
 from forge.train.presets import (
     MAX_D_MODEL,
     MAX_N_LAYER,
     ModelConfig,
     count_params,
+    loose,
+    tuned_with,
+    tuning_memory,
 )
 from forge.train.presets import estimate_vram_bytes as memory_bytes
 from forge.train.settings import TrainSettings, steps_for_tokens
@@ -34,6 +47,12 @@ BUDGET = 0.9
 EXTRA_CARD = 0.9
 MANY_PASSES = 4
 FINE_TUNE_PASSES = 3
+METHODS: tuple[Method, ...] = ("full", "lora", "qlora")
+WAYS = {"full": "Full fine-tuning", "lora": "LoRA", "qlora": "QLoRA"}
+# the added weights start from nothing, so they take bigger steps
+LORA_RATE = 2e-4
+# an imported model may read more at once; this many word pieces keeps the memory low
+IMPORTED_WINDOW = 2048
 DEFAULT_HOURS = 1.0
 SMALLEST, LARGEST = 100_000, 100_000_000_000
 SMALLEST_DEFAULT = 1_000_000
@@ -53,6 +72,8 @@ class Computer:
     # the cards training would use; none means the processor
     cards: list[gpu.Card]
     cpu_count: int
+    # the cards are NVIDIA ones; QLoRA needs that
+    nvidia: bool = False
 
 
 def estimate_tokens(session: Session, bucket_id: uuid.UUID) -> tuple[int, bool]:
@@ -129,15 +150,19 @@ def shape_for(target: float, given: dict[str, int] | None = None) -> ModelConfig
     return best[1]
 
 
-def pass_size(config: ModelConfig, most: int, free: int) -> int:
+Need = Callable[[int], int]
+
+
+def pass_size(config: ModelConfig, most: int, free: int, need: Need | None = None) -> int:
     """The most sequences per pass, up to `most`, that fit in `free` bytes. 0 if none do."""
     room = free * USABLE
-    if memory_bytes(config, 1) > room:
+    need = need or (lambda size: memory_bytes(config, size))
+    if need(1) > room:
         return 0
     low, high = 1, max(1, most)
     while low < high:
         middle = (low + high + 1) // 2
-        if memory_bytes(config, middle) <= room:
+        if need(middle) <= room:
             low = middle
         else:
             high = middle - 1
@@ -157,7 +182,7 @@ def computer(device: str) -> tuple[Computer, list[str]]:
         return Computer([], cpus), [
             "This plan asks for a graphics card, but PyTorch can't use one on this computer."
         ]
-    return Computer([] if device == "cpu" else usable, cpus), []
+    return Computer([] if device == "cpu" else usable, cpus, reading.torch == "cuda"), []
 
 
 def _shape_dict(config: ModelConfig) -> dict[str, int]:
@@ -235,14 +260,55 @@ def _base(session: Session, model_id) -> tuple[Model | None, str | None]:
     base = session.get(Model, model_id)
     if base is None:
         return None, "That model no longer exists."
-    if base.source == "hub":
-        return base, (
-            f"{base.name} came from the Hugging Face hub. Fine-tuning starts from a model "
-            "trained in Forge."
-        )
-    if pick_checkpoint(session, base.id) is None:
+    if tuned_with(base.config):
+        return base, f"{base.name} is a LoRA model. Fine-tune the model it was made from."
+    if base.source != "hub" and pick_checkpoint(session, base.id) is None:
         return base, f"{base.name} has no save point yet. Train it first."
     return base, None
+
+
+def unusable(method: str, base: Model, here: Computer) -> str | None:
+    """Why this way of fine-tuning can't be used here, or None when it can."""
+    if method == "full":
+        if base.source == "hub":
+            return f"{base.name} was imported. Changing every weight needs a model trained here."
+        return None
+    if find_spec("peft") is None:
+        return "It needs the peft package. Install the lora extra first."
+    if method == "qlora":
+        if find_spec("bitsandbytes") is None:
+            return "It needs the bitsandbytes package. Install the lora extra first."
+        if not (here.cards and here.nvidia):
+            return "It needs an NVIDIA graphics card."
+    return None
+
+
+def _need(config: ModelConfig, parameters: int, method: str) -> Need:
+    if method == "full":
+        return lambda size: memory_bytes(config, size)
+    return lambda size: sum(tuning_memory(config, parameters, size, method).values())
+
+
+def _suggest(
+    base: Model, blocked: dict[Method, str | None], fits: dict[Method, bool | None]
+) -> tuple[Method, str]:
+    usable: list[Method] = [method for method in METHODS if not blocked[method]]
+    if not usable:
+        return "full", "Nothing can be used here yet."
+    # the first that fits; with no card to fill, the first that can be used
+    pick: Method | None = next((way for way in usable if fits[way] is not False), None)
+    if pick is None:
+        return usable[-1], "None of them fits in the free memory. This one needs the least."
+    if pick == "full":
+        return pick, "It fits on this computer, and changing every weight learns the most."
+    if pick == "lora" and blocked["full"]:
+        return (
+            pick,
+            f"{base.name} was imported, so it stays as it is and small added weights learn.",
+        )
+    if pick == "lora":
+        return pick, "Changing every weight needs more memory than is free. LoRA fits."
+    return pick, "It needs the least memory: the model is also packed into four bits a weight."
 
 
 def plan(session: Session, request: PlanRequest) -> PlanOut:
@@ -270,7 +336,7 @@ def plan(session: Session, request: PlanRequest) -> PlanOut:
     def fits(config: ModelConfig) -> bool:
         return free is None or memory_bytes(config, 1) <= free * USABLE
 
-    base = None
+    base, problem = None, None
     if request.base_model_id:
         base, problem = _base(session, request.base_model_id)
         if problem:
@@ -278,11 +344,30 @@ def plan(session: Session, request: PlanRequest) -> PlanOut:
         if bucket is None:
             blockers.append("Choose a collection to fine-tune on.")
 
+    method: Method = "full"
+    suggested: Method | None = None
+    blocked: dict[Method, str | None] = {}
     if base is not None:
-        config = ModelConfig(base.n_layer, base.d_model, base.n_head, base.ctx_len, base.vocab_size)
-        parameters = count_params(config)
+        imported = base.source == "hub"
+        window = min(base.ctx_len, IMPORTED_WINDOW) if imported else base.ctx_len
+        config = loose(base.n_layer, base.d_model, base.n_head, window, base.vocab_size)
+        parameters = base.param_count if imported else count_params(config)
         for key in SHAPE_KEYS:
             why[key] = f"A fine-tune keeps the shape of {base.name}."
+        if window < base.ctx_len:
+            why["ctx_len"] = (
+                f"{base.name} can read more at once. {window:,} word pieces keeps the memory low."
+            )
+        blocked = {way: unusable(way, base, here) for way in METHODS}
+        least = {way: _need(config, parameters, way)(1) for way in METHODS}
+        suggested, why["method"] = _suggest(
+            base,
+            blocked,
+            {way: None if free is None else least[way] <= free * USABLE for way in METHODS},
+        )
+        method = request.method or suggested
+        if blocked[method] and not problem:
+            blockers.append(f"{WAYS[method]} can't be used here. {blocked[method]}")
         why["parameters"] = f"The same size as {base.name}, the model it starts from."
         enough_for = TOKENS_PER_PARAM * parameters
         train_tokens = min(FINE_TUNE_PASSES * (tokens or 0) or enough_for, enough_for)
@@ -381,6 +466,9 @@ def plan(session: Session, request: PlanRequest) -> PlanOut:
     if fine_tune:
         rate = float(f"{rate * 0.3:.2g}")
         why["learning_rate"] = "Lower than for a new model, so it keeps what it already knows."
+    if method != "full":
+        rate = LORA_RATE
+        why["learning_rate"] = "The added weights start from nothing, so they take bigger steps."
     rate = request.learning_rate or rate
     warmup = min(100, max(5, steps // 50)) if fine_tune else min(2000, max(10, steps // 50))
     warmup = min(request.warmup_steps if request.warmup_steps is not None else warmup, steps - 1)
@@ -428,14 +516,16 @@ def plan(session: Session, request: PlanRequest) -> PlanOut:
     if tokens is not None and not exact:
         warnings.append("The amount of text is a guess until it is prepared for training.")
 
-    cards = len(here.cards)
+    # the added weights of LoRA train on one card
+    cards = len(here.cards) if method == "full" else min(1, len(here.cards))
     share = math.ceil(batch / max(1, cards))
+    need = _need(config, parameters, method)
     if here.cards:
         assert free is not None
-        per_pass = pass_size(config, share, free)
+        per_pass = pass_size(config, share, free, need)
         if not per_pass:
             blockers.append(
-                f"This model needs about {_gb(memory_bytes(config, 1))} of graphics card memory "
+                f"This model needs about {_gb(need(1))} of graphics card memory "
                 f"to train, and {_gb(free)} is free. Choose a smaller size, or a computer with a "
                 "bigger graphics card."
             )
@@ -448,8 +538,20 @@ def plan(session: Session, request: PlanRequest) -> PlanOut:
     name = None
     if here.cards:
         name = here.cards[0].name if cards == 1 else f"{cards} x {here.cards[0].name}"
+    methods = []
+    for way in METHODS if base is not None else ():
+        needs = _need(config, parameters, way)
+        fit = pass_size(config, share, free, needs) if free is not None else None
+        methods.append(
+            PlanMethod(
+                method=way,
+                needed_bytes=needs(max(1, fit or 1)),
+                fits=None if fit is None else fit > 0,
+                blocked=blocked[way],
+            )
+        )
     memory = PlanMemory(
-        needed_bytes=memory_bytes(config, max(1, per_pass)),
+        needed_bytes=need(max(1, per_pass)),
         free_bytes=free,
         cards=cards,
         card_name=name,
@@ -465,6 +567,9 @@ def plan(session: Session, request: PlanRequest) -> PlanOut:
     shape = ShapeIn(**_shape_dict(config))
     return PlanOut(
         fine_tune=fine_tune,
+        method=method,
+        methods=methods,
+        suggested=suggested,
         shape=shape,
         dropout=dropout,
         parameters=parameters,

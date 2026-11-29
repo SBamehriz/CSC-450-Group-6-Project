@@ -51,6 +51,7 @@ it('imports the whole split by default, grouped into files', async () => {
     config: 'default',
     split: 'train',
     text_column: 'text',
+    start_row: 0,
   });
 });
 
@@ -67,6 +68,19 @@ it('offers text and conversation columns, and only the first rows', async () => 
     expect(vi.mocked(api.importDataset)).toHaveBeenCalledWith(
       'bucket-1',
       expect.objectContaining({ text_column: 'messages', limit: 300 }),
+    ),
+  );
+});
+
+it('adds the next part of a dataset from a chosen row', async () => {
+  await inspect();
+  fireEvent.change(screen.getByLabelText('Start at row'), { target: { value: '2000000' } });
+  expect(screen.getByText(/About 60 rows go in each file/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Start import' }));
+  await waitFor(() =>
+    expect(vi.mocked(api.importDataset)).toHaveBeenCalledWith(
+      'bucket-1',
+      expect.objectContaining({ start_row: 2000000 }),
     ),
   );
 });

@@ -14,7 +14,7 @@ from forge import chatformat
 from forge.config import get_settings
 from forge.db import get_engine
 from forge.jobs import report
-from forge.models import Dataset, DatasetBuild, Tokenizer
+from forge.models import Bucket, Dataset, DatasetBuild, Tokenizer
 from forge.schemas import SplitStats
 from forge.snapshots import read_snapshot, stored_ok
 
@@ -162,9 +162,52 @@ def train_tokenizer(job_id: uuid.UUID, target_id: uuid.UUID, destination: Path) 
     }
 
 
-def build_dataset(job_id: uuid.UUID, target_id: uuid.UUID, destination: Path) -> dict:
-    from tokenizers import Tokenizer as BpeTokenizer
+class Words:
+    def __init__(self, path: Path, imported: bool, chat: bool) -> None:
+        self.chat = imported and chat
+        if imported:
+            from transformers import AutoTokenizer
 
+            self.theirs = AutoTokenizer.from_pretrained(path.parent if path.is_file() else path)
+            self.size, self.eos = len(self.theirs), self.theirs.eos_token_id
+        else:
+            from tokenizers import Tokenizer as BpeTokenizer
+
+            self.ours = BpeTokenizer.from_file(str(path))
+            self.theirs = None
+            self.size, self.eos = self.ours.get_vocab_size(), 0
+        # ids over 65,535 need four bytes each
+        self.code = "H" if self.size <= 65_536 else "I"
+
+    def encode(self, source: str) -> tuple[list[int], list[int] | None]:
+        """A document's ids, and for an imported model's conversations which ones to learn."""
+        ids: list[int] = []
+        end = [] if self.eos is None else [self.eos]
+        if self.theirs is None:
+            for encoded in self.ours.encode_batch(list(pieces(source))):
+                ids.extend(encoded.ids)
+            return ids + end, None
+        if not self.chat:
+            for piece in pieces(source):
+                ids.extend(self.theirs(piece, add_special_tokens=False)["input_ids"])
+            return ids + end, None
+        learn: list[int] = []
+        for turns in chatformat.conversations(source):
+            text, places = chatformat.answers(self.theirs, turns)
+            if not self.theirs.is_fast:
+                found = self.theirs(text, add_special_tokens=False)["input_ids"]
+                flags = [1] * len(found)
+            else:
+                read = self.theirs(text, add_special_tokens=False, return_offsets_mapping=True)
+                found = read["input_ids"]
+                starts = [start for start, _ in read["offset_mapping"]]
+                flags = [int(any(a <= start < b for a, b in places)) for start in starts]
+            ids.extend(found + end)
+            learn.extend(flags + [0] * len(end))
+        return ids, learn
+
+
+def build_dataset(job_id: uuid.UUID, target_id: uuid.UUID, destination: Path) -> dict:
     with Session(get_engine()) as session:
         build = session.get(DatasetBuild, target_id)
         assert build is not None
@@ -177,7 +220,12 @@ def build_dataset(job_id: uuid.UUID, target_id: uuid.UUID, destination: Path) ->
             raise ValueError("Choose a ready vocabulary before making a training set.")
         tokenizer_path = get_settings().data_dir / tokenizer_row.artifact_uri
         dataset_id, tokenizer_id = build.dataset_id, build.tokenizer_id
-    tokenizer = BpeTokenizer.from_file(str(tokenizer_path))
+        imported = bool(tokenizer_row.trained_on.get("hub_model_id"))
+        source_row = session.get(Dataset, dataset_id) if dataset_id else None
+        bucket = session.get(Bucket, source_row.bucket_id) if source_row else None
+        chat = bucket is not None and bucket.kind == "chat"
+    words = Words(tokenizer_path, imported, chat)
+    width = 2 if words.code == "H" else 4
     snapshot = Snapshot(dataset_id)
     dataset = snapshot.dataset
     total_docs = sum(snapshot.counts.values())
@@ -190,22 +238,21 @@ def build_dataset(job_id: uuid.UUID, target_id: uuid.UUID, destination: Path) ->
         entries = []
         path = destination / f"{split}.bin"
         path.touch()
+        marks = destination / f"{split}.learn"
         for document in snapshot.rows(split):
             report(job_id, completed, total_docs, f"Turning {split} text into tokens")
             source = document["text"]
-            ids = [
-                token
-                for encoded in tokenizer.encode_batch(list(pieces(source)))
-                for token in encoded.ids
-            ]
-            ids.append(0)
+            ids, learn = words.encode(source)
             total_tokens += len(ids)
-            _need_disk(destination, len(ids) * 2)
-            tokens = array("H", ids)
+            _need_disk(destination, len(ids) * (width + 1))
+            tokens = array(words.code, ids)
             if sys.byteorder != "little":
                 tokens.byteswap()
             with path.open("ab") as output:
                 tokens.tofile(output)
+            if learn is not None:
+                with marks.open("ab") as output:
+                    array("B", learn).tofile(output)
             counts.documents += 1
             counts.tokens += len(ids)
             counts.bytes += len(source.encode("utf-8"))
@@ -218,6 +265,9 @@ def build_dataset(job_id: uuid.UUID, target_id: uuid.UUID, destination: Path) ->
             "documents_in_order": entries,
             "sha256": _file_hash(path),
         }
+        if marks.is_file():
+            # one byte per token: 1 where an imported model learns an answer
+            manifest_splits[split]["learn"] = marks.name
     try:
         revision = (
             subprocess.run(
@@ -236,11 +286,11 @@ def build_dataset(job_id: uuid.UUID, target_id: uuid.UUID, destination: Path) ->
     if manifest_splits["validation"]["tokens"] < MIN_VAL_TOKENS:
         warnings.append("Validation has fewer than 100,000 tokens; comparisons may be noisy.")
     manifest = {
-        "format": "forge-uint16-le-v1",
+        "format": f"forge-uint{width * 8}-le-v1",
         "tokenizer_id": str(tokenizer_id),
-        "tokenizer_sha256": _file_hash(tokenizer_path),
-        "vocab_size": tokenizer.get_vocab_size(),
-        "eos_id": 0,
+        "tokenizer_sha256": _file_hash(tokenizer_path) if tokenizer_path.is_file() else None,
+        "vocab_size": words.size,
+        "eos_id": words.eos,
         "snapshot_id": str(dataset.id),
         "snapshot_sha256": dataset.config.get("sha256"),
         "forge_git_sha": revision,

@@ -61,6 +61,13 @@ SPLIT_WORDS = {
 RESOLVE = re.compile(r"https://huggingface\.co/datasets/(.+?)/resolve/([^/]+)/(.+)")
 
 
+class NothingLeft(RuntimeError):
+    def __init__(self, rows: int, start: int) -> None:
+        super().__init__(
+            f"This split only has {rows:,} rows, so there is nothing to import after row {start:,}."
+        )
+
+
 class NoParquetCopy(RuntimeError):
     """The hub has no Parquet copy of this split, so rows come 100 at a time."""
 
@@ -403,6 +410,7 @@ def import_dataset(job_id: uuid.UUID) -> None:
         text_column = payload["text_column"]
         # None reads the whole split; "use" is "text" or "chat", None decides from the rows
         import_limit = int(payload["limit"]) if payload.get("limit") else None
+        start = int(payload.get("start_row") or 0)
         use = payload.get("use")
         pinned = job.result.get("revision")
 
@@ -430,8 +438,13 @@ def import_dataset(job_id: uuid.UUID) -> None:
             if cfg.name == config:
                 for sp in cfg.splits:
                     if sp.name == split and sp.num_examples is not None:
-                        total = min(import_limit or sp.num_examples, sp.num_examples)
+                        if start >= sp.num_examples:
+                            raise NothingLeft(sp.num_examples, start)
+                        left = sp.num_examples - start
+                        total = min(import_limit or left, left)
                         break
+    except NothingLeft:
+        raise
     except Exception as problem:
         log.warning("Could not determine total examples for %s: %s", canonical_id, problem)
 
@@ -476,18 +489,20 @@ def import_dataset(job_id: uuid.UUID) -> None:
             urls,
             use,
             partial,
+            start,
         )
         return
 
-    offset = 0
-    while import_limit is None or offset < import_limit:
+    offset = start
+    end = start + import_limit if import_limit else None
+    while end is None or offset < end:
         # Check cancellation
         with Session(get_engine()) as session:
             chk_job = session.get(Job, job_id)
             if chk_job and chk_job.cancel_requested:
                 raise Canceled()
 
-        current_batch_size = min(BATCH_SIZE, (import_limit or offset + BATCH_SIZE) - offset)
+        current_batch_size = min(BATCH_SIZE, (end or offset + BATCH_SIZE) - offset)
         url = (
             f"{HF_DATASETS_SERVER}/rows?dataset={urllib.parse.quote(canonical_id)}"
             f"&config={urllib.parse.quote(config)}"
@@ -852,6 +867,33 @@ def _values(path: Path, column: str, skip: int) -> Generator[list, None, None]:
         raise RuntimeError(f"The data file {path.name} could not be read ({err}).") from err
 
 
+def _row_count(url: str) -> int | None:
+    """Rows in a hub Parquet file, read from its last bytes only. None when it cannot tell."""
+    hub = RESOLVE.fullmatch(url)
+    if hub is None or _suffix(url) != ".parquet":
+        return None
+    try:
+        import pyarrow.parquet as pq
+        from huggingface_hub import HfFileSystem
+
+        repo, revision, name = (urllib.parse.unquote(part) for part in hub.groups())
+        where = f"datasets/{repo}@{urllib.parse.quote(revision, safe='')}/{name}"
+        with HfFileSystem().open(where, "rb") as handle:
+            return pq.ParquetFile(handle).metadata.num_rows
+    except Exception as problem:
+        log.info("Could not read the row count of %s: %s", url, problem)
+        return None
+
+
+def _rows_in(path: Path, column: str) -> int:
+    if path.suffix == ".parquet":
+        import pyarrow.parquet as pq
+
+        return pq.ParquetFile(path).metadata.num_rows
+    with contextlib.closing(_values(path, column, 0)) as batches:
+        return sum(len(values) for values in batches)
+
+
 def _row_text(value: object, use: str | None) -> tuple[str | None, str]:
     """A row's text, or None and "skipped" (empty) or "failed" (not text or not a conversation)."""
     if value is None:
@@ -899,6 +941,7 @@ def _import_from_parquet(
     urls: list[str],
     use: str | None = None,
     partial: bool = False,
+    start: int = 0,
 ) -> None:
     try:
         import pyarrow.parquet  # noqa: F401
@@ -925,8 +968,11 @@ def _import_from_parquet(
     seen: set[bytes] = set()
     pack: list[str] = []
     chars = 0
-    first_row = counts["processed"]
+    first_row = start + counts["processed"]
     parts = int(saved.get("parts", 0))
+    # rows still to pass over; a retry that already wrote a file is past them
+    skip = 0 if saved.get("cursor") else start
+    named = f"hf_{config}_{split}_from{start}" if start else f"hf_{config}_{split}"
 
     def say(message: str) -> None:
         report(job_id, completed=counts["processed"], total=total, message=message, **counts)
@@ -961,7 +1007,7 @@ def _import_from_parquet(
     def write_pack(file_index: int, row: int) -> None:
         """Save the pack as one document and the place to carry on from, in one commit."""
         nonlocal pack, first_row, parts, seen, chars
-        last_row = counts["processed"] - 1
+        last_row = start + counts["processed"] - 1
         joiner = f"{chatformat.EOS}\n" if use == "chat" else "\n\n"
         # imported rows get the light normalising only, never drop_repeated_lines
         cleaned = clean(normalise(joiner.join(pack)), mode="none")
@@ -985,7 +1031,7 @@ def _import_from_parquet(
                 doc = Document(
                     id=doc_id,
                     bucket_id=bucket_id,
-                    filename=f"hf_{config}_{split}_part{parts:05d}.txt",
+                    filename=f"{named}_part{parts:05d}.txt",
                     source_format="txt",
                     source_note=(
                         f"Imported from Hugging Face: {canonical_id} (revision: {revision[:8]}, "
@@ -1016,17 +1062,29 @@ def _import_from_parquet(
                     "parts": parts,
                 }
             session.commit()
-        pack, seen, chars, first_row = [], set(), 0, counts["processed"]
+        pack, seen, chars, first_row = [], set(), 0, start + counts["processed"]
 
     try:
         for index in range(cursor["file"], len(urls)):
             if full():
                 break
+            if skip:
+                known = _row_count(urls[index])
+                if known is not None and known <= skip:
+                    skip -= known
+                    continue
             say(f"Downloading data file {index + 1} of {len(urls)}")
             path = folder / f"{index:05d}{_suffix(urls[index]) or '.parquet'}"
             if not path.is_file():
                 fetch(urls[index], path)
             consumed = cursor["row"] if index == cursor["file"] else 0
+            if skip:
+                here = _rows_in(path, text_column)
+                if here <= skip:
+                    skip -= here
+                    path.unlink(missing_ok=True)
+                    continue
+                consumed, skip = skip, 0
             with contextlib.closing(_values(path, text_column, consumed)) as batches:
                 for values in batches:
                     for value in values:
@@ -1054,6 +1112,8 @@ def _import_from_parquet(
     # a failed import keeps its half downloaded file, so a retry carries on
     shutil.rmtree(folder, ignore_errors=True)
 
+    if counts["processed"] == 0 and skip:
+        raise NothingLeft(start - skip, start)
     if counts["processed"] == 0:
         raise RuntimeError(
             f"No records found in dataset '{canonical_id}' config '{config}' split '{split}'."

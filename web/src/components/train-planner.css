@@ -5,6 +5,65 @@
   align-items: start;
 }
 
+.planner-tabs {
+  align-self: flex-start;
+}
+.planner-tabs button {
+  min-height: 32px;
+  padding: var(--s1) var(--s3);
+  font-size: 0.8125rem;
+}
+
+.planner-ways {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.planner-ways legend {
+  padding: 0;
+}
+.planner-way-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: var(--s3);
+  margin: var(--s2) 0;
+}
+.planner-way {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  padding: var(--s3);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--surface);
+  cursor: pointer;
+}
+.planner-way.on {
+  border-color: var(--ink);
+}
+.planner-way.off {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+.planner-way input {
+  position: absolute;
+  opacity: 0;
+}
+.planner-way:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.planner-way-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--ink);
+}
+
 .planner-group {
   margin: 0;
   font-size: 0.875rem;

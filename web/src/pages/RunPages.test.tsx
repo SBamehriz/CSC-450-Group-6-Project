@@ -167,6 +167,34 @@ it('a fine-tune says which model it started from', async () => {
   expect(await screen.findByText(/Fine-tuned from Letters model\./)).toBeTruthy();
 });
 
+it('a LoRA fine-tune opens beside its base and says how it was made', async () => {
+  showRun(
+    {
+      ...run,
+      status: 'completed',
+      fine_tune: true,
+      base_model_id: 'base-1',
+      base_model_name: 'Letters model',
+      hyperparams: { method: 'lora' },
+    },
+    [save],
+  );
+  expect(await screen.findByText(/Fine-tuned from Letters model with LoRA\./)).toBeTruthy();
+  const chat = await screen.findByRole('link', { name: 'Chat before and after' });
+  expect(chat.getAttribute('href')).toBe('/chat?model=tied&with=base-1');
+  expect(screen.queryByRole('link', { name: 'Fine-tune it' })).toBeNull();
+});
+
+it('shows the memory a run really used next to what was planned', async () => {
+  showRun({
+    ...run,
+    status: 'completed',
+    metrics: { peak_memory_bytes: 2 * 2 ** 30, planned_memory_bytes: 3 * 2 ** 30 },
+  });
+  expect(await screen.findByText('2.0 GB at most')).toBeTruthy();
+  expect(screen.getByText('Forge planned for 3.0 GB.')).toBeTruthy();
+});
+
 it('does not lay its tables out as the six-column file table', async () => {
   showRun(run, [save]);
   await screen.findByText('Best so far');

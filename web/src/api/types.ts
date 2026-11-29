@@ -1205,6 +1205,18 @@ export interface components {
        * @enum {string}
        */
       device: 'auto' | 'cpu' | 'cuda';
+      /** Fewshot */
+      fewshot?: number | null;
+      /**
+       * Chat
+       * @default false
+       */
+      chat: boolean;
+      /**
+       * Fetch Only
+       * @default false
+       */
+      fetch_only: boolean;
     };
     /** BenchmarkInfo */
     BenchmarkInfo: {
@@ -1213,7 +1225,17 @@ export interface components {
       /** Name */
       name: string;
       /** Chance */
-      chance: number;
+      chance: number | null;
+      /** Group */
+      group: string;
+      /** Questions */
+      questions: number;
+      /** Parts */
+      parts: number;
+      /** Quick */
+      quick: boolean;
+      /** Locked */
+      locked: boolean;
     };
     /** BenchmarkPlanOut */
     BenchmarkPlanOut: {
@@ -1223,6 +1245,10 @@ export interface components {
       allowed: components['schemas']['BenchmarkInfo'][];
       /** Refused */
       refused: components['schemas']['BenchmarkRefusal'][];
+      /** Seconds Per Pass */
+      seconds_per_pass: number | null;
+      /** Chat */
+      chat: boolean;
     };
     /** BenchmarkRefusal */
     BenchmarkRefusal: {
@@ -1268,9 +1294,13 @@ export interface components {
       /** High */
       high: number | null;
       /** Chance */
-      chance: number;
+      chance: number | null;
       /** Questions */
       questions?: number | null;
+      /** Limit */
+      limit?: number | null;
+      /** Note */
+      note?: string | null;
     };
     /** Body_upload_documents_api_buckets__bucket_id__documents_post */
     Body_upload_documents_api_buckets__bucket_id__documents_post: {
@@ -1304,6 +1334,10 @@ export interface components {
       dataset_id: string;
       /** Ctx Len */
       ctx_len?: number | null;
+      /** Sample Bytes */
+      sample_bytes?: number | null;
+      /** Device */
+      device?: ('auto' | 'cpu' | 'cuda') | null;
     };
     /** BpbEvaluationOut */
     BpbEvaluationOut: {
@@ -1561,10 +1595,20 @@ export interface components {
       license: string | null;
       /** Tokens Seen */
       tokens_seen: number | null;
+      /** Tokens Before */
+      tokens_before: number | null;
+      /** Base Name */
+      base_name: string | null;
       /** Best Val Loss */
       best_val_loss: number | null;
+      /** Loss On */
+      loss_on: string | null;
+      /** Text Id */
+      text_id: string | null;
       /** Bits Per Byte */
       bits_per_byte: number | null;
+      /** Bits On */
+      bits_on: string | null;
       benchmark: components['schemas']['BenchmarkResult'] | null;
     };
     /** CompareOut */
@@ -1573,6 +1617,10 @@ export interface components {
       models: components['schemas']['CompareModel'][];
       /** Prompt Runs */
       prompt_runs: components['schemas']['PromptCompareResult'][];
+      /** Loss Same Text */
+      loss_same_text: boolean | null;
+      /** Bits Same Text */
+      bits_same_text: boolean | null;
     };
     /** DatasetBuildCreate */
     DatasetBuildCreate: {
@@ -1658,6 +1706,11 @@ export interface components {
       text_column: string;
       /** Limit */
       limit?: number | null;
+      /**
+       * Start Row
+       * @default 0
+       */
+      start_row: number;
     };
     /** DatasetOut */
     DatasetOut: {
@@ -2308,10 +2361,33 @@ export interface components {
       /** Fits */
       fits: boolean | null;
     };
+    /** PlanMethod */
+    PlanMethod: {
+      /**
+       * Method
+       * @enum {string}
+       */
+      method: 'full' | 'lora' | 'qlora';
+      /** Needed Bytes */
+      needed_bytes: number;
+      /** Fits */
+      fits: boolean | null;
+      /** Blocked */
+      blocked: string | null;
+    };
     /** PlanOut */
     PlanOut: {
       /** Fine Tune */
       fine_tune: boolean;
+      /**
+       * Method
+       * @enum {string}
+       */
+      method: 'full' | 'lora' | 'qlora';
+      /** Methods */
+      methods: components['schemas']['PlanMethod'][];
+      /** Suggested */
+      suggested: ('full' | 'lora' | 'qlora') | null;
       shape: components['schemas']['ShapeIn'];
       /** Dropout */
       dropout: number;
@@ -2338,6 +2414,8 @@ export interface components {
       bucket_id?: string | null;
       /** Base Model Id */
       base_model_id?: string | null;
+      /** Method */
+      method?: ('full' | 'lora' | 'qlora') | null;
       /** Parameters */
       parameters?: number | null;
       /** Hours */
@@ -2870,6 +2948,12 @@ export interface components {
       /** Base Model Id */
       base_model_id?: string | null;
       shape?: components['schemas']['ShapeIn'] | null;
+      /**
+       * Method
+       * @default full
+       * @enum {string}
+       */
+      method: 'full' | 'lora' | 'qlora';
       /**
        * Dropout
        * @default 0

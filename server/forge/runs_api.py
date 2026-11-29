@@ -88,7 +88,8 @@ def _run_to_out(run: Run, session: Session) -> RunOut:
         settings=TrainSettings.model_validate(raw_settings) if raw_settings else None,
         job_id=job.id if job else None,
         job_status=job.status if job else None,
-        fine_tune=run.init_checkpoint_id is not None,
+        # an imported base has no save point to start from
+        fine_tune=run.init_checkpoint_id is not None or base is not None,
         base_model_id=base.id if base else None,
         base_model_name=base.name if base else None,
         stage=stage,

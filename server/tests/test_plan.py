@@ -302,14 +302,79 @@ def test_a_fine_tune_keeps_the_base_shape(db, text, computer, make_run):
     assert "fine-tune keeps the shape" in out.why["n_layer"]
 
 
-def test_hub_models_and_untrained_models_cannot_be_fine_tuned(db, text, computer):
+def test_an_imported_model_is_tuned_with_lora_and_an_untrained_one_is_not(
+    db, text, computer, monkeypatch
+):
+    monkeypatch.setattr(planner, "find_spec", lambda name: object())
     bucket = text(1_000_000)
     hub = model_row(db, source="hub")
     out = ask(db, bucket_id=bucket.id, base_model_id=hub.id)
-    assert any("Hugging Face" in line for line in out.blockers)
+    assert out.method == "lora" and out.blockers == []
+    assert "was imported" in out.why["method"]
+    full = ask(db, bucket_id=bucket.id, base_model_id=hub.id, method="full")
+    assert any("was imported" in line for line in full.blockers)
     fresh = model_row(db)
     out = ask(db, bucket_id=bucket.id, base_model_id=fresh.id)
     assert any("Train it first" in line for line in out.blockers)
+
+
+def trained(db, make_run, **shape) -> Model:
+    base = model_row(db, **shape)
+    db.add(Checkpoint(run_id=make_run(base.id).id, step=10, uri="x.pt", val_loss=2.0))
+    db.commit()
+    return base
+
+
+BIG = {"n_layer": 24, "d_model": 1024, "n_head": 16, "ctx_len": 1024, "vocab_size": 32768}
+
+
+def test_the_way_to_fine_tune_follows_the_free_memory(db, text, computer, make_run, monkeypatch):
+    monkeypatch.setattr(planner, "find_spec", lambda name: object())
+    bucket = text(1_000_000, kind="chat")
+    base = trained(db, make_run, **BIG)
+
+    def ask_with(free_gb: float, **more):
+        computer(card(free_gb))
+        return ask(db, bucket_id=bucket.id, base_model_id=base.id, **more)
+
+    roomy = ask_with(70)
+    assert roomy.suggested == roomy.method == "full" and roomy.blockers == []
+    needs = {way.method: way.needed_bytes for way in roomy.methods}
+    assert needs["full"] > needs["lora"] > needs["qlora"]
+
+    shape, size = planner.loose(**BIG), count_params(ModelConfig(**BIG))
+    full, lora = (planner._need(shape, size, way)(1) for way in ("full", "lora"))
+    tight = ask_with((full + lora) / 2 / GB / 0.9)
+    assert tight.suggested == tight.method == "lora" and tight.blockers == []
+    assert "more memory than is free" in tight.why["method"]
+    assert tight.settings.learning_rate == planner.LORA_RATE
+    assert tight.memory.fits and tight.memory.cards == 1
+    by_way = {way.method: way for way in tight.methods}
+    assert by_way["full"].fits is False and by_way["lora"].fits
+
+    tiny = ask_with(lora / GB / 0.9 * 0.8)
+    assert tiny.suggested == "qlora" and tiny.blockers == []
+
+    forced = ask_with((full + lora) / 2 / GB / 0.9, method="full")
+    assert forced.method == "full" and forced.suggested == "lora"
+    assert any("graphics card memory" in line for line in forced.blockers)
+
+
+def test_lora_says_what_is_missing(db, text, computer, make_run, monkeypatch):
+    monkeypatch.setattr(planner, "find_spec", lambda name: None)
+    bucket = text(1_000_000)
+    base = trained(db, make_run)
+    out = ask(db, bucket_id=bucket.id, base_model_id=base.id, method="lora")
+    assert any("peft" in line and "lora extra" in line for line in out.blockers)
+    assert ask(db, bucket_id=bucket.id, base_model_id=base.id).method == "full"
+    monkeypatch.setattr(planner, "find_spec", lambda name: object())
+    out = ask(db, bucket_id=bucket.id, base_model_id=base.id)
+    blocked = {way.method: way.blocked for way in out.methods}
+    assert blocked["lora"] is None and "NVIDIA" in (blocked["qlora"] or "")
+    base.config = {"method": "lora"}
+    db.commit()
+    out = ask(db, bucket_id=bucket.id, base_model_id=base.id)
+    assert any("is a LoRA model" in line for line in out.blockers)
 
 
 def test_an_empty_collection_and_missing_torch_are_blockers(db, text, computer):

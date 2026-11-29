@@ -327,6 +327,7 @@ class DatasetImportCreate(BaseModel):
     text_column: str = Field(min_length=1, max_length=100)
     # None reads the whole split
     limit: int | None = Field(default=None, ge=1)
+    start_row: int = Field(default=0, ge=0)
 
     @field_validator("dataset", "config", "split", "text_column")
     @classmethod
@@ -590,6 +591,9 @@ class BpbEvaluationCreate(BaseModel):
     checkpoint_id: uuid.UUID | None = None
     dataset_id: uuid.UUID
     ctx_len: int | None = None
+    # a quick measure reads only about this much of the held-out text
+    sample_bytes: int | None = Field(default=None, ge=1000)
+    device: Literal["auto", "cpu", "cuda"] | None = None
 
 
 class BpbEvaluationOut(BaseModel):
@@ -672,7 +676,14 @@ class EstimateOut(BaseModel):
 class BenchmarkInfo(BaseModel):
     task: str
     name: str
-    chance: float
+    # None when the score is not a share of right answers
+    chance: float | None
+    group: str
+    # the question limit counts for each part
+    questions: int
+    parts: int
+    quick: bool
+    locked: bool
 
 
 class BenchmarkRefusal(BaseModel):
@@ -685,6 +696,9 @@ class BenchmarkPlanOut(BaseModel):
     parameters: int
     allowed: list[BenchmarkInfo]
     refused: list[BenchmarkRefusal]
+    # for one choice of one question, on the fastest run; None before any run
+    seconds_per_pass: float | None
+    chat: bool
 
 
 class BenchmarkCreate(BaseModel):
@@ -693,6 +707,10 @@ class BenchmarkCreate(BaseModel):
     tasks: list[str] | None = None
     limit: int | None = Field(default=None, ge=1, le=100_000)
     device: Literal["auto", "cpu", "cuda"] = "auto"
+    # solved examples shown before each question; None keeps each benchmark's own number
+    fewshot: int | None = Field(default=None, ge=0, le=25)
+    chat: bool = False
+    fetch_only: bool = False
 
 
 class BenchmarkScore(BaseModel):
@@ -702,11 +720,15 @@ class BenchmarkScore(BaseModel):
     score: float
     low: float | None
     high: float | None
-    chance: float
+    chance: float | None
     questions: int | None = None
+    # the most questions asked, when it was a quick look
+    limit: int | None = None
+    note: str | None = None
 
 
 class BenchmarkResult(BaseModel):
+    # the newest run; scores of earlier runs on the same save point are kept beside it
     job_id: uuid.UUID
     finished_at: datetime | None
     checkpoint_id: uuid.UUID | None
@@ -757,14 +779,23 @@ class CompareModel(BaseModel):
     ctx_len: int
     license: str | None
     tokens_seen: int | None
+    # what the models it was fine-tuned from had read, and the nearest one's name
+    tokens_before: int | None
+    base_name: str | None
     best_val_loss: float | None
+    loss_on: str | None
+    text_id: uuid.UUID | None
     bits_per_byte: float | None
+    bits_on: str | None
     benchmark: BenchmarkResult | None
 
 
 class CompareOut(BaseModel):
     models: list[CompareModel]
     prompt_runs: list[PromptCompareResult]
+    # with two models: were both numbers measured on the same text? None when one is missing
+    loss_same_text: bool | None
+    bits_same_text: bool | None
 
 
 class EvalResultOut(BaseModel):
@@ -790,6 +821,7 @@ class EvalResultOut(BaseModel):
 
 
 Device = Literal["auto", "cpu", "cuda"]
+Method = Literal["full", "lora", "qlora"]
 
 
 class PlanRequest(BaseModel):
@@ -799,6 +831,8 @@ class PlanRequest(BaseModel):
     bucket_id: uuid.UUID | None = None
     # fine-tune this model instead of making a new one
     base_model_id: uuid.UUID | None = None
+    # how to fine-tune; left out, the plan picks one
+    method: Method | None = None
     parameters: int | None = Field(default=None, ge=10_000, le=100_000_000_000)
     hours: float | None = Field(default=None, gt=0, le=10_000)
     device: Device = "auto"
@@ -838,8 +872,20 @@ class PlanTime(BaseModel):
     source: Literal["measured", "scaled", "none"]
 
 
+class PlanMethod(BaseModel):
+    method: Method
+    needed_bytes: int
+    fits: bool | None
+    # why it is not offered here; None when it is
+    blocked: str | None
+
+
 class PlanOut(BaseModel):
     fine_tune: bool
+    method: Method
+    methods: list[PlanMethod]
+    # the way that suits this computer; why["method"] says why
+    suggested: Method | None
     shape: ShapeIn
     dropout: float
     parameters: int
@@ -863,6 +909,7 @@ class TrainCreate(BaseModel):
     base_model_id: uuid.UUID | None = None
     # needed for a new model; a fine-tune keeps its base model's shape
     shape: ShapeIn | None = None
+    method: Method = "full"
     dropout: float = Field(default=0.0, ge=0.0, le=MAX_DROPOUT)
     settings: TrainSettings = Field(default_factory=TrainSettings)
     seed: int = Field(default=0, ge=0, le=2**31 - 1)

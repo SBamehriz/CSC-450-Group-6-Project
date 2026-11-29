@@ -88,6 +88,8 @@ export default function RunDetailPage() {
     if (!ended) return;
     void queryClient.invalidateQueries({ queryKey: ['runCheckpoints', runId] });
     void queryClient.invalidateQueries({ queryKey: ['runMetrics', runId] });
+    // the model is ready now, so Chat and Compare must not open with the old list
+    void queryClient.invalidateQueries({ queryKey: ['models'], refetchType: 'all' });
   }, [ended, runId, queryClient]);
 
   const computeBpbMutation = useMutation({
@@ -131,6 +133,11 @@ export default function RunDetailPage() {
         : r.status === 'stopped' && r.metrics.time_limit_reached
           ? 'It reached its time limit. Press Resume to go on.'
           : null;
+  const beside = r.base_model_id ? `&with=${r.base_model_id}` : '';
+  const way = r.hyperparams.method;
+  const how = way === 'lora' ? ' with LoRA' : way === 'qlora' ? ' with QLoRA' : '';
+  const peak = Number(r.metrics.peak_memory_bytes) || 0;
+  const plannedFor = Number(r.metrics.planned_memory_bytes) || 0;
   const go = (next: 'start' | 'stop' | 'resume') =>
     changed && next !== 'stop'
       ? limit.mutate(hours, { onSuccess: () => change.mutate(next) })
@@ -182,14 +189,16 @@ export default function RunDetailPage() {
           ) : null}
           {r.status === 'completed' ? (
             <span className="actions">
-              <Link className="btn btn-sm" to={`/chat?model=${r.model_id}`}>
-                Chat with it
+              <Link className="btn btn-sm" to={`/chat?model=${r.model_id}${beside}`}>
+                {r.base_model_id ? 'Chat before and after' : 'Chat with it'}
               </Link>
-              <Link className="btn btn-sm" to={`/train?from=${r.model_id}`}>
-                Fine-tune it
-              </Link>
-              <Link className="btn btn-sm" to={`/compare?model=${r.model_id}`}>
-                Compare it
+              {how ? null : (
+                <Link className="btn btn-sm" to={`/train?from=${r.model_id}`}>
+                  Fine-tune it
+                </Link>
+              )}
+              <Link className="btn btn-sm" to={`/compare?model=${r.model_id}${beside}`}>
+                {r.base_model_id ? 'Compare before and after' : 'Compare it'}
               </Link>
             </span>
           ) : null}
@@ -198,7 +207,7 @@ export default function RunDetailPage() {
           {r.model_name ?? 'Model'} on {r.build_name ?? r.dataset_name ?? 'no training set'}.
           Created {relativeDate(r.created_at)}
           {r.started_at ? `, started ${relativeDate(r.started_at)}` : ''}.
-          {r.fine_tune ? ` Fine-tuned from ${r.base_model_name ?? 'another model'}.` : null}
+          {r.fine_tune ? ` Fine-tuned from ${r.base_model_name ?? 'another model'}${how}.` : null}
         </p>
         {limitLine ? <p className="muted">{limitLine}</p> : null}
       </div>
@@ -246,6 +255,15 @@ export default function RunDetailPage() {
               <dt>Best validation loss</dt>
               <dd>{number(r.best_val_loss)}</dd>
             </div>
+            {peak ? (
+              <div>
+                <dt>Memory used</dt>
+                <dd>{bytesToSize(peak)} at most</dd>
+                {plannedFor ? (
+                  <dd className="hint">Forge planned for {bytesToSize(plannedFor)}.</dd>
+                ) : null}
+              </div>
+            ) : null}
             <div>
               <dt>Bits per byte</dt>
               <dd>
@@ -306,7 +324,7 @@ export default function RunDetailPage() {
           {!savePoints.length ? (
             <Empty
               title="No save points yet"
-              hint={`One is kept every ${(r.settings?.save_every ?? 200).toLocaleString()} steps or once an hour, at the end, and when you stop.`}
+              hint={`One is kept at least once an hour, and every ${(r.settings?.save_every ?? 200).toLocaleString()} steps if that comes sooner. Also at the end, and when you stop.`}
             />
           ) : (
             <div className="scroll-x">

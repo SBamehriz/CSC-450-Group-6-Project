@@ -4,22 +4,37 @@ import { Link, useLocation, useSearchParams } from 'react-router-dom';
 
 import {
   api,
+  type BenchmarkPlan,
   type BenchmarkResult,
+  type Comparison,
   type CompareModel,
   type Model,
   type PromptRun,
 } from '../api/client';
 import JobStatus, { useJob } from '../components/JobStatus';
 import { Card, CardHead, Empty, ErrorBox, Notice } from '../components/ui';
-import { compactNumber, relativeDate } from '../lib/format';
+import { compactNumber, plural, relativeDate } from '../lib/format';
 import { jobBusy, percent } from '../lib/measure';
+import { duration } from '../lib/training';
 import EvaluationsPage from './EvaluationsPage';
 
 const NOT_YET = 'Not measured yet';
 
-function lossText(value: number | null): string {
-  return value === null ? NOT_YET : value.toFixed(3);
+function measured(value: number | null, text: string | null): string {
+  if (value === null) return NOT_YET;
+  return text ? `${value.toFixed(3)} on ${text}` : value.toFixed(3);
 }
+
+function trainedOn(m: CompareModel): string {
+  const own = m.tokens_seen ?? 0;
+  if (m.tokens_before && m.base_name)
+    return `${compactNumber(m.tokens_before + own)} (${compactNumber(m.tokens_before)} by ${m.base_name}, then ${compactNumber(own)} here)`;
+  if (m.base_name) return `${compactNumber(own)} here, on top of ${m.base_name}`;
+  return own ? compactNumber(own) : 'None here';
+}
+
+// about this much held-out text is read for a quick measure
+const SAMPLE_BYTES = 1_000_000;
 
 // two tabs: side by side, and measuring one model
 export default function ComparePage() {
@@ -54,7 +69,7 @@ function TwoModels() {
   const models = useQuery({ queryKey: ['models', 'all'], queryFn: api.listAllModels });
   const [params] = useSearchParams();
   const [first, setFirst] = useState(params.get('model') ?? '');
-  const [second, setSecond] = useState('');
+  const [second, setSecond] = useState(params.get('with') ?? '');
   const chosen = [first, second].filter(Boolean);
   const compared = useQuery({
     queryKey: ['compare', chosen],
@@ -105,7 +120,7 @@ function TwoModels() {
         <ErrorBox message={compared.error.message} onRetry={() => void compared.refetch()} />
       ) : compared.data ? (
         <>
-          <SideBySide models={compared.data.models} />
+          <SideBySide out={compared.data} />
           {compared.data.models.map((side) => (
             <BenchmarkCard key={side.id} side={side} />
           ))}
@@ -154,16 +169,91 @@ function ModelSelect({
   );
 }
 
-function SideBySide({ models }: { models: CompareModel[] }) {
+function SameText({ models }: { models: CompareModel[] }) {
+  const queryClient = useQueryClient();
+  const texts = useQuery({ queryKey: ['datasets'], queryFn: api.listDatasets });
+  const ready = (texts.data?.items ?? []).filter((d) => d.status === 'ready');
+  const [picked, setPicked] = useState('');
+  const text =
+    ready.find((d) => d.id === picked) ?? ready.find((d) => d.id === models[0].text_id) ?? ready[0];
+  const [jobIds, setJobIds] = useState<string[]>([]);
+  const done = () => void queryClient.invalidateQueries({ queryKey: ['compare'] });
+  const first = useJob(jobIds[0] ?? null, done);
+  const second = useJob(jobIds[1] ?? null, done);
+  const start = useMutation({
+    mutationFn: async () => {
+      const made: string[] = [];
+      for (const m of models) {
+        const one = await api.createBpbEvaluation({
+          model_id: m.id,
+          model_source: 'native',
+          dataset_id: (text as { id: string }).id,
+          sample_bytes: SAMPLE_BYTES,
+          device: 'auto',
+        });
+        if (one.job_id) made.push(one.job_id);
+      }
+      return made;
+    },
+    onSuccess: setJobIds,
+  });
+  const busy = start.isPending || jobBusy(first.data) || jobBusy(second.data);
+  if (!text) return null;
+  return (
+    <form
+      className="card-body stack"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!busy) start.mutate();
+      }}
+    >
+      <div className="dataset-form">
+        <label className="field">
+          <span className="label">Measure on the same text</span>
+          <select
+            className="input"
+            aria-label="Text to measure on"
+            value={text.id}
+            onChange={(event) => setPicked(event.target.value)}
+          >
+            {ready.map((d) => (
+              <option key={d.id} value={d.id}>
+                {typeof d.config.bucket_name === 'string' ? d.config.bucket_name : d.name} (saved{' '}
+                {relativeDate(d.created_at)})
+              </option>
+            ))}
+          </select>
+          <span className="hint">
+            {models.length > 1
+              ? 'Both models read the same held-out text, about the first 1 MB of it. Each gets its bits per byte.'
+              : 'The model reads held-out text, about the first 1 MB of it, and gets its bits per byte.'}{' '}
+            Lower is better.
+          </span>
+        </label>
+        <div>
+          <button type="submit" className="btn btn-primary" disabled={busy}>
+            {busy ? 'Measuring…' : models.length > 1 ? 'Measure both' : 'Measure it'}
+          </button>
+        </div>
+      </div>
+      {start.error ? <Notice tone="bad">{start.error.message}</Notice> : null}
+      <JobStatus job={first.data} />
+      <JobStatus job={second.data} />
+    </form>
+  );
+}
+
+function SideBySide({ out }: { out: Comparison }) {
+  const models = out.models;
   const rows: [string, (m: CompareModel) => string][] = [
     ['Where it came from', (m) => (m.source === 'hub' ? 'Imported' : 'Trained here')],
     ['Weights', (m) => compactNumber(m.parameters)],
     ['Vocabulary', (m) => `${m.vocab_size.toLocaleString()} word pieces`],
     ['Context', (m) => `${m.ctx_len.toLocaleString()} word pieces`],
     ['Licence', (m) => m.license ?? (m.source === 'hub' ? 'Unknown' : 'Yours')],
-    ['Word pieces trained on', (m) => (m.tokens_seen ? compactNumber(m.tokens_seen) : 'None here')],
-    ['Best validation loss', (m) => lossText(m.best_val_loss)],
-    ['Bits per byte', (m) => lossText(m.bits_per_byte)],
+    ['Word pieces trained on', trainedOn],
+    ['Best validation loss', (m) => measured(m.best_val_loss, m.loss_on)],
+    ['Bits per byte', (m) => measured(m.bits_per_byte, m.bits_on)],
   ];
   return (
     <Card>
@@ -194,12 +284,39 @@ function SideBySide({ models }: { models: CompareModel[] }) {
           </tbody>
         </table>
       </div>
-      <p className="card-body hint">
-        Loss is only comparable between models that read the same vocabulary. Bits per byte does not
-        depend on the vocabulary.
-      </p>
+      <div className="card-body stack">
+        {out.loss_same_text === false ? (
+          <Notice tone="warn">
+            These two losses were measured on different text, so they do not say which model is
+            better.{' '}
+            {out.bits_same_text
+              ? 'Compare their bits per byte instead: both are from the same text.'
+              : 'Measure both on the same text below.'}
+          </Notice>
+        ) : null}
+        {out.bits_same_text === false ? (
+          <Notice tone="warn">
+            These two bits per byte were measured on different text. Measure both on the same text
+            below.
+          </Notice>
+        ) : null}
+        <p className="hint">
+          Loss is only comparable between models that read the same vocabulary and were measured on
+          the same text. Bits per byte does not depend on the vocabulary.
+        </p>
+      </div>
+      <SameText models={models} />
     </Card>
   );
+}
+
+type Benchmark = BenchmarkPlan['allowed'][number];
+
+const QUICK_LIMIT = 200;
+
+// the question limit counts for each part of a benchmark
+function asked(b: Benchmark, limit: number | null): number {
+  return limit ? Math.min(b.questions, limit * b.parts) : b.questions;
 }
 
 function BenchmarkCard({ side }: { side: CompareModel }) {
@@ -208,25 +325,54 @@ function BenchmarkCard({ side }: { side: CompareModel }) {
     queryKey: ['benchmarkPlan', side.id],
     queryFn: () => api.benchmarkPlan(side.id),
   });
-  const [limit, setLimit] = useState('');
+  // null until you pick something, then the plan's quick look counts
+  const [picked, setPicked] = useState<string[] | null>(null);
+  const [typed, setTyped] = useState<string | null>(null);
+  const [shots, setShots] = useState('');
+  const [asChat, setAsChat] = useState(false);
   const [jobId, setJobId] = useState<string | null>(null);
   const job = useJob(jobId, () => {
     void queryClient.invalidateQueries({ queryKey: ['compare'] });
+    void queryClient.invalidateQueries({ queryKey: ['benchmarkPlan', side.id] });
   });
+  const allowed = plan.data?.allowed ?? [];
+  const refused = plan.data?.refused ?? [];
+  const quick = allowed.filter((b) => b.quick).map((b) => b.task);
+  const ticked = new Set(picked ?? (quick.length ? quick : allowed.map((b) => b.task)));
+  const limit = typed ?? (quick.length ? String(QUICK_LIMIT) : '');
+  const chosen = allowed.filter((b) => ticked.has(b.task));
+  const groups = [...new Set(allowed.map((b) => b.group))];
+  const inGroup = (group: string) => allowed.filter((b) => b.group === group);
+  const all = (tasks: string[]) => tasks.every((task) => ticked.has(task));
+  const flip = (tasks: string[]) => {
+    const next = new Set(ticked);
+    const on = all(tasks);
+    for (const task of tasks) {
+      if (on) next.delete(task);
+      else next.add(task);
+    }
+    setPicked([...next]);
+  };
+  const cap = limit ? Number(limit) : null;
+  const questions = chosen.reduce((sum, b) => sum + asked(b, cap), 0);
+  // a choice question is scored once per choice
+  const passes = chosen.reduce((sum, b) => sum + asked(b, cap) / (b.chance || 1), 0);
+  const perPass = plan.data?.seconds_per_pass ?? null;
+  const quickOn = chosen.length === quick.length && all(quick);
   const start = useMutation({
-    mutationFn: () =>
+    mutationFn: (fetchOnly: boolean) =>
       api.startBenchmark({
         model_id: side.id,
-        limit: limit ? Number(limit) : null,
+        tasks: chosen.map((b) => b.task),
+        limit: cap,
         device: 'auto',
+        fewshot: shots === '' ? null : Number(shots),
+        chat: asChat,
+        fetch_only: fetchOnly,
       }),
     onSuccess: (started) => setJobId(started.id),
   });
   const busy = start.isPending || jobBusy(job.data);
-  const allowed = plan.data?.allowed ?? [];
-  const refused = side.benchmark?.refused.length
-    ? side.benchmark.refused
-    : (plan.data?.refused ?? []);
 
   return (
     <Card>
@@ -237,30 +383,141 @@ function BenchmarkCard({ side }: { side: CompareModel }) {
         ) : null}
         {allowed.length ? (
           <form
-            className="dataset-form"
+            className="stack"
             onSubmit={(event) => {
               event.preventDefault();
-              if (!busy) start.mutate();
+              if (chosen.length && !busy) start.mutate(false);
             }}
           >
-            <label className="field">
-              <span className="label">Questions per benchmark (optional)</span>
-              <input
-                type="number"
-                className="input"
-                aria-label="Questions per benchmark"
-                min={1}
-                placeholder="All of them"
-                value={limit}
-                onChange={(event) => setLimit(event.target.value)}
-              />
-              <span className="hint">A few hundred gives a quick look with wide intervals.</span>
-            </label>
-            <div>
-              <button type="submit" className="btn btn-primary" disabled={busy}>
-                {busy ? 'Answering…' : `Run ${allowed.length} benchmarks`}
+            <div className="seg" role="group" aria-label="Benchmark sets">
+              {quick.length ? (
+                <button
+                  type="button"
+                  className={quickOn ? 'on' : undefined}
+                  aria-pressed={quickOn}
+                  onClick={() => {
+                    setPicked(quick);
+                    setTyped(String(QUICK_LIMIT));
+                  }}
+                >
+                  Quick look
+                </button>
+              ) : null}
+              {groups.map((group) => {
+                const tasks = inGroup(group).map((b) => b.task);
+                return (
+                  <button
+                    key={group}
+                    type="button"
+                    className={all(tasks) ? 'on' : undefined}
+                    aria-pressed={all(tasks)}
+                    onClick={() => flip(tasks)}
+                  >
+                    {group}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                className={chosen.length === allowed.length ? 'on' : undefined}
+                aria-pressed={chosen.length === allowed.length}
+                onClick={() => setPicked(allowed.map((b) => b.task))}
+              >
+                Everything
               </button>
             </div>
+            <details className="disclosure">
+              <summary>
+                Pick single benchmarks{' '}
+                <span className="muted">
+                  ({chosen.length} of {allowed.length})
+                </span>
+              </summary>
+              <div className="stack">
+                {groups.map((group) => (
+                  <div key={group} role="group" aria-label={group}>
+                    <span className="label">{group}</span>
+                    {inGroup(group).map((b) => (
+                      <div key={b.task}>
+                        <label className="help-toggle">
+                          <input
+                            type="checkbox"
+                            checked={ticked.has(b.task)}
+                            onChange={() => flip([b.task])}
+                          />
+                          {b.name}{' '}
+                          <span className="muted">
+                            {plural(b.questions, 'question')}
+                            {b.locked ? ', needs a Hugging Face sign-in' : ''}
+                          </span>
+                        </label>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            </details>
+            <div className="dataset-form">
+              <label className="field">
+                <span className="label">Questions per benchmark (optional)</span>
+                <input
+                  type="number"
+                  className="input"
+                  aria-label="Questions per benchmark"
+                  min={1}
+                  placeholder="All of them"
+                  value={limit}
+                  onChange={(event) => setTyped(event.target.value)}
+                />
+                <span className="hint">A few hundred gives a quick look with wide intervals.</span>
+              </label>
+              <label className="field">
+                <span className="label">Solved examples shown first (optional)</span>
+                <input
+                  type="number"
+                  className="input"
+                  aria-label="Solved examples shown first"
+                  min={0}
+                  max={25}
+                  placeholder="Each benchmark's own"
+                  value={shots}
+                  onChange={(event) => setShots(event.target.value)}
+                />
+                <span className="hint">Published scores often use 5.</span>
+              </label>
+              <div>
+                <button type="submit" className="btn btn-primary" disabled={!chosen.length || busy}>
+                  {busy ? 'Answering…' : `Run ${plural(chosen.length, 'benchmark')}`}
+                </button>{' '}
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!chosen.length || busy}
+                  title="Download them now, so a later run needs no internet"
+                  onClick={() => start.mutate(true)}
+                >
+                  Only get the questions
+                </button>
+              </div>
+            </div>
+            {plan.data?.chat ? (
+              <label className="help-toggle">
+                <input
+                  type="checkbox"
+                  checked={asChat}
+                  onChange={(event) => setAsChat(event.target.checked)}
+                />
+                Lay the questions out as a chat
+              </label>
+            ) : null}
+            {chosen.length ? (
+              <p className="hint">
+                About {questions.toLocaleString()} questions.{' '}
+                {perPass !== null
+                  ? `It takes about ${duration(passes * perPass)}.`
+                  : 'Run once to see how long it takes.'}
+              </p>
+            ) : null}
           </form>
         ) : null}
         {start.error ? <Notice tone="bad">{start.error.message}</Notice> : null}
@@ -306,17 +563,27 @@ export function Scores({ result }: { result: BenchmarkResult }) {
           <tbody>
             {result.scores.map((score) => (
               <tr key={score.task}>
-                <td>{score.name}</td>
+                <td>
+                  {score.name}
+                  {score.note ? <span className="muted"> ({score.note})</span> : null}
+                </td>
                 <td className="num">
-                  <strong>{percent(score.score)}</strong>
+                  <strong>
+                    {score.metric === 'bits_per_byte'
+                      ? `${score.score.toFixed(3)} bits per byte`
+                      : percent(score.score)}
+                  </strong>
                 </td>
                 <td>
                   {score.low !== null && score.high !== null
                     ? `${percent(score.low)} to ${percent(score.high)}`
                     : 'Not known'}
                 </td>
-                <td className="num">{percent(score.chance, 0)}</td>
-                <td className="num">{score.questions?.toLocaleString() ?? 'Not known'}</td>
+                <td className="num">{score.chance !== null ? percent(score.chance, 0) : 'None'}</td>
+                <td className="num">
+                  {score.questions?.toLocaleString() ?? 'Not known'}
+                  {score.limit ? ' (quick look)' : ''}
+                </td>
               </tr>
             ))}
           </tbody>
@@ -324,8 +591,8 @@ export function Scores({ result }: { result: BenchmarkResult }) {
       </div>
       <p className="hint" style={{ margin: 0 }}>
         A score whose interval reaches down to chance is not better than guessing.
-        {result.limit
-          ? ` Quick look: at most ${result.limit.toLocaleString()} questions each.`
+        {result.scores.some((score) => score.metric === 'bits_per_byte')
+          ? ' For bits per byte, lower is better.'
           : ''}
         {result.finished_at ? ` Measured ${relativeDate(result.finished_at)}.` : ''}
       </p>

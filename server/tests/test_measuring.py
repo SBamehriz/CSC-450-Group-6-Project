@@ -243,14 +243,15 @@ def test_hub_import_checks_the_card_and_the_checksum(
 def test_benchmarks_are_refused_below_their_size(client, training_set):  # noqa: F811
     model = make_model(client, training_set)
     plan = client.get(f"/api/benchmarks/plan?model_id={model['id']}").json()
-    assert plan["allowed"] == []
-    assert len(plan["refused"]) == len(harness.BENCHMARKS)
-    response = client.post("/api/benchmarks", json={"model_id": model["id"]})
+    assert {row["group"] for row in plan["allowed"]} == {harness.TINY}
+    assert len(plan["allowed"]) + len(plan["refused"]) == len(harness.BENCHMARKS)
+    assert plan["seconds_per_pass"] is None
+    response = client.post("/api/benchmarks", json={"model_id": model["id"], "tasks": ["piqa"]})
     assert response.status_code == 409
     assert "chance-level" in response.json()["error"]["message"]
 
 
-def test_a_mid_size_model_gets_ten_benchmarks_with_intervals(client, db, monkeypatch):
+def mid(db, monkeypatch) -> Model:
     model = Model(
         name="mid",
         n_layer=12,
@@ -265,18 +266,116 @@ def test_a_mid_size_model_gets_ten_benchmarks_with_intervals(client, db, monkeyp
     )
     db.add(model)
     db.commit()
-    plan = client.get(f"/api/benchmarks/plan?model_id={model.id}").json()
-    assert len(plan["allowed"]) == 10
-    assert {row["name"] for row in plan["refused"]} == {"ARC-Challenge", "MMLU"}
-    assert all("about 1 billion" in row["reason"] for row in plan["refused"])
 
     class Loaded:
-        name, checkpoint_id, device = "mid", None, "cpu"
+        name, checkpoint_id, device, half = "mid", None, "cpu", False
 
-    monkeypatch.setattr("forge.measuring.load", lambda *args: Loaded())
+    monkeypatch.setattr("forge.measuring.load", lambda *args, **more: Loaded())
+    return model
+
+
+def test_every_benchmark_is_listed_once_with_its_set():
+    assert len(harness.BY_TASK) == len(harness.BENCHMARKS)
+    for one in harness.BENCHMARKS:
+        assert one.questions > 0 and one.parts >= 1, one.task
+        assert one.chance is None or 0 <= one.chance < 1, one.task
+    # a set is listed in one piece, so the page can group in order
+    sets = [one.group for one in harness.BENCHMARKS]
+    starts = [name for place, name in enumerate(sets) if place == 0 or sets[place - 1] != name]
+    assert len(starts) == len(set(sets))
+    assert sum(one.quick for one in harness.BENCHMARKS) == 5
+
+
+def test_a_benchmark_in_parts_is_summed_by_its_questions():
+    results = {
+        "results": {
+            "set": {"alias": "set"},
+            "one": {"acc,none": 0.5, "acc_stderr,none": 0.05},
+            "two": {"acc,none": 1.0, "acc_stderr,none": 0.0},
+        },
+        "group_subtasks": {"set": ["one", "two"]},
+        "n-samples": {"one": {"effective": 100}, "two": {"effective": 300}},
+    }
+    row = harness.scores_from(results, [harness.Benchmark("set", "Set", 0.5, 0)])[0]
+    assert row["score"] == pytest.approx(0.875) and row["questions"] == 400
+    assert row["high"] - row["score"] == pytest.approx(1.96 * 100 * 0.05 / 400)
+
+
+def test_plain_text_is_scored_in_bits_per_byte():
+    results = {
+        "results": {"wikitext": {"bits_per_byte,none": 1.2, "bits_per_byte_stderr,none": "N/A"}},
+        "n-samples": {"wikitext": {"effective": 62}},
+    }
+    row = harness.scores_from(results, [harness.BY_TASK["wikitext"]])[0]
+    assert row["metric"] == "bits_per_byte" and row["score"] == 1.2
+    assert row["chance"] is None and row["low"] is None and row["questions"] == 62
+
+
+def test_a_later_run_keeps_the_scores_of_earlier_ones(client, db, monkeypatch):
+    model = mid(db, monkeypatch)
+    right = {"hellaswag": 0.3, "piqa": 0.6}
+
+    def fake_evaluate(loaded, tasks, limit, **how):
+        return {
+            "results": {task: {"acc,none": right[task], "acc_stderr,none": 0.01} for task in tasks},
+            "n-samples": {task: {"effective": limit or 500} for task in tasks},
+        }
+
+    monkeypatch.setattr(harness, "evaluate", fake_evaluate)
+    for tasks, limit in ((["hellaswag", "piqa"], None), (["piqa"], 40)):
+        body = {"model_id": str(model.id), "tasks": tasks, "limit": limit}
+        done = finished(client, client.post("/api/benchmarks", json=body).json())
+        assert done["status"] == "completed", done
+        right["piqa"] = 0.7
+
+    side = client.get(f"/api/compare?model_ids={model.id}").json()["models"][0]
+    scores = side["benchmark"]["scores"]
+    assert [row["name"] for row in scores] == ["HellaSwag", "PIQA"]
+    assert scores[0]["limit"] is None and scores[0]["questions"] == 500
+    assert scores[1]["score"] == 0.7 and scores[1]["limit"] == 40
+    plan = client.get(f"/api/benchmarks/plan?model_id={model.id}").json()
+    assert plan["seconds_per_pass"] > 0
+
+
+def test_scores_from_another_save_point_are_not_mixed_in(db):
+    from datetime import UTC, datetime, timedelta
+
+    from forge.compare_api import _benchmark
+    from forge.models import Job
+
+    model_id, old, new = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    now = datetime.now(UTC)
+    for age, save, task in ((2, old, "piqa"), (1, new, "hellaswag"), (0, new, "copa")):
+        row = {"task": task, "name": task, "metric": "acc", "score": 0.5, "low": None}
+        db.add(
+            Job(
+                job_type="benchmark",
+                status="completed",
+                completed_at=now - timedelta(hours=age),
+                result={
+                    "model_id": str(model_id),
+                    "checkpoint_id": str(save),
+                    "scores": [{**row, "high": None, "chance": 0.5}],
+                },
+            )
+        )
+    db.commit()
+    found = _benchmark(db, model_id)
+    assert found is not None and found.checkpoint_id == new
+    assert [row.task for row in found.scores] == ["hellaswag", "copa"]
+
+
+def test_a_mid_size_model_gets_its_benchmarks_with_intervals(client, db, monkeypatch):
+    model = mid(db, monkeypatch)
+    plan = client.get(f"/api/benchmarks/plan?model_id={model.id}").json()
+    assert {"HellaSwag", "PIQA", "BLiMP (grammar)"} <= {row["name"] for row in plan["allowed"]}
+    assert {"ARC-Challenge", "MMLU"} <= {row["name"] for row in plan["refused"]}
+    assert all("about 1 billion" in row["reason"] for row in plan["refused"])
+    first = next(row for row in plan["allowed"] if row["task"] == "hellaswag")
+    assert first["group"] == harness.SENSE and first["quick"] and first["questions"] == 10042
     seen = {}
 
-    def fake_evaluate(loaded, tasks, limit):
+    def fake_evaluate(loaded, tasks, limit, **how):
         seen["tasks"], seen["limit"] = tasks, limit
         return {
             "results": {
@@ -304,6 +403,93 @@ def test_a_mid_size_model_gets_ten_benchmarks_with_intervals(client, db, monkeyp
     side = client.get(f"/api/compare?model_ids={model.id}").json()["models"][0]
     assert side["benchmark"]["scores"][1]["name"] == "PIQA"
     assert side["license"] is None and side["bits_per_byte"] is None
+
+
+def test_a_run_says_how_it_was_measured(client, db, monkeypatch):
+    model = mid(db, monkeypatch)
+    model.chat = True
+    db.commit()
+    seen = {}
+
+    def fake_evaluate(loaded, tasks, limit, **how):
+        seen.update(how)
+        return {
+            "results": {"piqa": {"acc,none": 0.6, "acc_stderr,none": 0.02}},
+            "n-samples": {"piqa": {"effective": 50}},
+            "n-shot": {"piqa": 5},
+            "cut": {"piqa": 3},
+        }
+
+    monkeypatch.setattr(harness, "evaluate", fake_evaluate)
+    body = {"model_id": str(model.id), "tasks": ["piqa"], "fewshot": 5, "chat": True}
+    done = finished(client, client.post("/api/benchmarks", json=body).json())
+    assert done["status"] == "completed", done
+    assert seen == {"fewshot": 5, "chat": True}
+    side = client.get(f"/api/compare?model_ids={model.id}").json()["models"][0]
+    note = side["benchmark"]["scores"][0]["note"]
+    assert note == "5 examples shown first, chat layout, 3 too long for the model"
+    plan = client.get(f"/api/benchmarks/plan?model_id={model.id}").json()
+    assert plan["chat"] is True
+    assert next(row for row in plan["refused"] if row["name"] == "GPQA")
+
+    model.chat = False
+    db.commit()
+    assert client.post("/api/benchmarks", json=body).status_code == 422
+
+
+def test_getting_the_questions_needs_no_trained_model(client, db, monkeypatch):
+    model = mid(db, monkeypatch)
+    got = []
+    monkeypatch.setattr(harness, "fetch", got.extend)
+    monkeypatch.setattr(harness, "evaluate", lambda *args, **how: pytest.fail("no model run"))
+    body = {"model_id": str(model.id), "tasks": ["piqa", "copa"], "fetch_only": True}
+    done = finished(client, client.post("/api/benchmarks", json=body).json())
+    assert done["status"] == "completed", done
+    assert got == ["piqa", "copa"] and done["result"]["fetched"] == got
+    side = client.get(f"/api/compare?model_ids={model.id}").json()["models"][0]
+    assert side["benchmark"] is None
+
+
+def test_a_locked_question_set_says_how_to_unlock_it(client, db, monkeypatch):
+    model = mid(db, monkeypatch)
+
+    def locked(*args, **how):
+        raise FileNotFoundError("Dataset 'someone/exam' is a gated dataset on the Hub.")
+
+    monkeypatch.setattr(harness, "evaluate", locked)
+    body = {"model_id": str(model.id), "tasks": ["piqa"]}
+    done = finished(client, client.post("/api/benchmarks", json=body).json())
+    assert done["status"] == "failed"
+    assert "someone/exam are locked" in done["error"] and "hf auth login" in done["error"]
+
+
+def test_with_no_internet_the_questions_already_here_are_used(client, db, monkeypatch):
+    model = mid(db, monkeypatch)
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("HF_DATASETS_OFFLINE", raising=False)
+    tries = []
+
+    def flaky(loaded, tasks, limit, **how):
+        tries.append(harness.os.environ.get("HF_HUB_OFFLINE"))
+        if len(tries) == 1:
+            raise ConnectionError("no route to the hub")
+        return {
+            "results": {"piqa": {"acc,none": 0.6, "acc_stderr,none": 0.02}},
+            "n-samples": {"piqa": {"effective": 50}},
+        }
+
+    monkeypatch.setattr(harness, "evaluate", flaky)
+    body = {"model_id": str(model.id), "tasks": ["piqa"]}
+    done = finished(client, client.post("/api/benchmarks", json=body).json())
+    assert done["status"] == "completed", done
+    assert tries == [None, "1"]
+
+    def down(*args, **how):
+        raise ValueError("Couldn't find cache for someone/exam")
+
+    monkeypatch.setattr(harness, "evaluate", down)
+    done = finished(client, client.post("/api/benchmarks", json=body).json())
+    assert done["status"] == "failed" and "not on this computer yet" in done["error"]
 
 
 @needs_hf

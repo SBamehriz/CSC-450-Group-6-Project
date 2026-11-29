@@ -1,4 +1,5 @@
 import secrets
+import tempfile
 import threading
 import uuid
 from dataclasses import dataclass
@@ -8,11 +9,12 @@ from typing import Any, cast
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from forge.chatformat import CHAT_TEMPLATE, END, SPECIAL_TOKENS
+from forge.chatformat import CHAT_TEMPLATE, END, SPECIAL_TOKENS, laid_out
 from forge.config import get_settings
 from forge.db import get_engine
 from forge.jobs import JobFailed
 from forge.models import Checkpoint, DatasetBuild, Model, Run, Tokenizer
+from forge.train.presets import tuned_with
 
 # running a model takes its weights plus room for the numbers in between
 RUN_OVERHEAD = 1.3
@@ -33,6 +35,8 @@ class Loaded:
     window: int = 2048
     # ids that end an answer
     ends: tuple[int, ...] = ()
+    # its weights take two bytes each on the card, not four
+    half: bool = False
 
 
 class TooLong(JobFailed):
@@ -104,12 +108,66 @@ def _ends(model, tokenizer) -> tuple[int, ...]:
     return tuple(sorted(one for one in ids if isinstance(one, int)))
 
 
-def load(model_id: uuid.UUID, checkpoint_id: uuid.UUID | None, asked: str = "auto") -> Loaded:
-    try:
-        import torch
-        from transformers import AutoModelForCausalLM, AutoTokenizer
+def half_type():
+    import torch
 
-        from forge.train.export import gpt2_model
+    return torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+
+
+def weights(
+    row: Model, checkpoint: Checkpoint | None, four_bit: bool = False, compute=None, dtype=None
+):
+    """A model's own weights as a transformers model. Four bits each for QLoRA."""
+    import torch
+    from transformers import AutoModelForCausalLM
+
+    from forge.train.export import gpt2_model
+    from forge.train.trainer import load_checkpoint
+
+    # an imported model read straight into two bytes never needs room for four
+    how: dict = {"dtype": dtype or torch.float32}
+    if four_bit:
+        from transformers import BitsAndBytesConfig
+
+        try:
+            small = BitsAndBytesConfig(
+                load_in_4bit=True,
+                bnb_4bit_quant_type="nf4",
+                bnb_4bit_compute_dtype=compute or torch.float32,
+            )
+        except ImportError as problem:
+            raise JobFailed(
+                "QLoRA needs the bitsandbytes package. Install the lora extra first."
+            ) from problem
+        how = {"quantization_config": small, "device_map": {"": 0}}
+    if row.source == "hub":
+        if not row.artifact_uri:
+            raise JobFailed(f"{row.name} has no files on this computer. Import it again.")
+        return AutoModelForCausalLM.from_pretrained(
+            get_settings().data_dir / row.artifact_uri, **how
+        )
+    assert checkpoint is not None
+    state = load_checkpoint(checkpoint)
+    model = gpt2_model(state["model"], state["config"])
+    if not four_bit:
+        return model
+    # four-bit weights are made while a folder is read
+    with tempfile.TemporaryDirectory(
+        dir=get_settings().data_dir, ignore_cleanup_errors=True
+    ) as spot:
+        model.save_pretrained(spot, safe_serialization=True)
+        del model
+        return AutoModelForCausalLM.from_pretrained(spot, **how)
+
+
+def load(
+    model_id: uuid.UUID, checkpoint_id: uuid.UUID | None, asked: str = "auto", half: bool = False
+) -> Loaded:
+    try:
+        import torch  # noqa: F401
+        from transformers import AutoTokenizer
+
+        from forge.train import lora
         from forge.train.trainer import load_checkpoint
     except ImportError as problem:
         raise JobFailed(
@@ -117,40 +175,46 @@ def load(model_id: uuid.UUID, checkpoint_id: uuid.UUID | None, asked: str = "aut
         ) from problem
 
     device = _device(asked)
+    small = half_type() if half and device == "cuda" else None
     with Session(get_engine()) as session:
         row = session.get(Model, model_id)
         if row is None:
             raise JobFailed("This model was deleted.")
         name, parameters, chat = row.name, row.param_count, row.chat
-        if row.source == "hub":
-            if not row.artifact_uri:
-                raise JobFailed(f"{name} has no files on this computer. Import it again.")
-            folder = get_settings().data_dir / row.artifact_uri
-            model = AutoModelForCausalLM.from_pretrained(folder, dtype=torch.float32)
-            tokenizer = AutoTokenizer.from_pretrained(folder)
-            chat = chat or bool(tokenizer.chat_template)
-            chosen = None
-        else:
-            checkpoint = (
+        adapter = row.config if tuned_with(row.config) else None
+        mine = None
+        if adapter or row.source != "hub":
+            mine = (
                 session.get(Checkpoint, checkpoint_id) if checkpoint_id else None
             ) or pick_checkpoint(session, model_id)
-            if checkpoint is None:
+            if mine is None:
                 raise JobFailed(f"{name} has not been trained yet, so there is nothing to measure.")
-            run = session.get(Run, checkpoint.run_id)
+        # a LoRA model reads with the model it was made from
+        source, start = lora.base(session, adapter, name) if adapter else (row, mine)
+        # added weights are folded in at full size first
+        model = weights(source, start, dtype=None if adapter else small)
+        if start is None:
+            folder = get_settings().data_dir / (source.artifact_uri or "")
+            tokenizer = AutoTokenizer.from_pretrained(folder)
+            chat = chat or bool(tokenizer.chat_template)
+        else:
+            run = session.get(Run, start.run_id)
             build = session.get(DatasetBuild, run.build_id) if run and run.build_id else None
             vocabulary = session.get(Tokenizer, build.tokenizer_id) if build else None
             if vocabulary is None or not vocabulary.artifact_uri:
                 raise JobFailed(f"The vocabulary {name} was trained with is missing.")
-            state = load_checkpoint(checkpoint)
-            model = gpt2_model(state["model"], state["config"])
             tokenizer = forge_tokenizer(
-                get_settings().data_dir / vocabulary.artifact_uri, state["config"]["ctx_len"]
+                get_settings().data_dir / vocabulary.artifact_uri, model.config.n_positions
             )
-            chosen = checkpoint.id
+        if adapter and mine:
+            model = lora.merged(model, adapter, load_checkpoint(mine)["model"])
+        chosen = mine.id if mine else None
     model, tokenizer = cast(Any, model), cast(Any, tokenizer)
     if getattr(tokenizer, "pad_token", None) is None:
         tokenizer.pad_token = tokenizer.eos_token
     model.to(device)
+    if small is not None:
+        model.to(dtype=small)
     model.eval()
     config = model.config
     window = (
@@ -159,7 +223,19 @@ def load(model_id: uuid.UUID, checkpoint_id: uuid.UUID | None, asked: str = "aut
         or 2048
     )
     ends = _ends(model, tokenizer)
-    return Loaded(model, tokenizer, model_id, name, parameters, chosen, device, chat, window, ends)
+    return Loaded(
+        model,
+        tokenizer,
+        model_id,
+        name,
+        parameters,
+        chosen,
+        device,
+        chat,
+        window,
+        ends,
+        bool(small),
+    )
 
 
 def _ids(loaded: Loaded, text: str) -> list[int]:
@@ -168,12 +244,7 @@ def _ids(loaded: Loaded, text: str) -> list[int]:
 
 def layout(loaded: Loaded, messages: list[dict]) -> str:
     """The conversation as the model reads it, ready for its answer."""
-    if loaded.tokenizer.chat_template:
-        return loaded.tokenizer.apply_chat_template(
-            messages, add_generation_prompt=True, tokenize=False
-        )
-    said = "".join(f"{turn['role'].title()}: {turn['content']}\n" for turn in messages)
-    return said + "Assistant:"
+    return laid_out(loaded.tokenizer, messages, add_generation_prompt=True)
 
 
 def fit(loaded: Loaded, messages: list[dict], most: int) -> tuple[list[int], int]:

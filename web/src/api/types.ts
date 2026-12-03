@@ -2128,6 +2128,52 @@ export interface components {
        */
       created_at: string;
     };
+    /** JobProgress */
+    JobProgress: {
+      /** Phase */
+      phase?: string | null;
+      /** Unit */
+      unit?: string | null;
+      /** Eta Seconds */
+      eta_seconds?: number | null;
+      /** Sampled At */
+      sampled_at?: number | null;
+      /**
+       * Completed
+       * @default 0
+       */
+      completed: number;
+      /**
+       * Total
+       * @default 0
+       */
+      total: number;
+      /**
+       * Message
+       * @default
+       */
+      message: string;
+      /**
+       * Processed
+       * @default 0
+       */
+      processed: number;
+      /**
+       * Imported
+       * @default 0
+       */
+      imported: number;
+      /**
+       * Skipped
+       * @default 0
+       */
+      skipped: number;
+      /**
+       * Failed
+       * @default 0
+       */
+      failed: number;
+    };
     /** MetricPointOut */
     MetricPointOut: {
       /**
@@ -2478,6 +2524,24 @@ export interface components {
        */
       source: 'measured' | 'scaled' | 'none';
     };
+    /** PreparationStep */
+    PreparationStep: {
+      /**
+       * Step
+       * @enum {string}
+       */
+      step: 'snapshot' | 'vocabulary' | 'training_set';
+      /**
+       * State
+       * @enum {string}
+       */
+      state: 'waiting' | 'pending' | 'running' | 'completed' | 'reused' | 'failed' | 'cancelled';
+      /** Job Id */
+      job_id?: string | null;
+      progress?: components['schemas']['JobProgress'] | null;
+      /** Error */
+      error?: string | null;
+    };
     /** PromptCompareCreate */
     PromptCompareCreate: {
       /** Model Ids */
@@ -2685,6 +2749,8 @@ export interface components {
     };
     /** RunOut */
     RunOut: {
+      /** Preparation */
+      preparation?: components['schemas']['PreparationStep'][];
       /**
        * Id
        * Format: uuid
@@ -4866,6 +4932,7 @@ export interface operations {
       query?: {
         status?: string | null;
         job_type?: string | null;
+        target_id?: string | null;
         limit?: number;
         offset?: number;
       };

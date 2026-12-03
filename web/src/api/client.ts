@@ -227,6 +227,10 @@ export const api = {
       `/compare?${modelIds.map((id) => `model_ids=${encodeURIComponent(id)}`).join('&')}`,
     ),
   listJobs: () => request<{ items: Job[]; total: number }>('/jobs?limit=20&offset=0'),
+  collectionImport: (id: string) =>
+    request<{ items: Job[]; total: number }>(
+      `/jobs?limit=1&job_type=dataset_import&target_id=${encodeURIComponent(id)}`,
+    ),
   changeJob: (id: string, action: 'cancel' | 'retry') =>
     request<Job>(`/jobs/${id}/${action}`, { method: 'POST' }),
   inspectHfDataset: (dataset: string) =>

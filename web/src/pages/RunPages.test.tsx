@@ -8,6 +8,8 @@ import { secondsLeft } from '../lib/training';
 import { open } from '../test-utils';
 import RunDetailPage from './RunDetailPage';
 
+const emptyProgress = { completed: 0, total: 0, processed: 0, imported: 0, skipped: 0, failed: 0 };
+
 const run: Run = {
   id: 'run-1',
   name: 'First run',
@@ -292,4 +294,96 @@ it('a run that stops by itself offers Resume from its new save point', async () 
   vi.mocked(api.listCheckpoints).mockResolvedValue([save]);
   await queryClient.invalidateQueries({ queryKey: ['run', 'run-1'] });
   expect(await screen.findByRole('button', { name: 'Resume' })).toBeTruthy();
+});
+
+it.each([
+  ['snapshot', 'Snapshot', 'Creating snapshot'],
+  ['vocabulary', 'Vocabulary', 'Building vocabulary'],
+  ['training_set', 'Training set', 'Building training set'],
+] as const)('shows measured progress for %s before training', async (step, label, activity) => {
+  const steps = ['snapshot', 'vocabulary', 'training_set'] as const;
+  showRun({
+    ...run,
+    stage: 'preparing',
+    job_status: 'pending',
+    preparation: steps.map((name, index) => ({
+      step: name,
+      state: name === step ? 'running' : index < steps.indexOf(step) ? 'reused' : 'pending',
+      progress:
+        name === step
+          ? {
+              ...emptyProgress,
+              message: activity,
+              unit: 'documents',
+              completed: 10,
+              total: 50,
+              eta_seconds: 40,
+            }
+          : null,
+    })),
+  });
+  expect(await screen.findByText(`Step ${steps.indexOf(step) + 1} of 3: ${activity}`)).toBeTruthy();
+  expect(screen.getByRole('progressbar', { name: `${label} progress` })).toHaveProperty(
+    'value',
+    10,
+  );
+  expect(screen.getByText(/about 40 s to process documents/)).toBeTruthy();
+  expect(screen.queryByRole('progressbar', { name: 'Steps done' })).toBeNull();
+});
+
+it('shows native vocabulary learning without a percentage or ETA', async () => {
+  showRun({
+    ...run,
+    stage: 'preparing',
+    job_status: 'pending',
+    preparation: [
+      {
+        step: 'vocabulary',
+        state: 'running',
+        progress: { ...emptyProgress, phase: 'learning', message: 'Learning word pieces' },
+      },
+    ],
+  });
+  const bar = await screen.findByRole('progressbar', { name: 'Vocabulary progress' });
+  expect(bar.hasAttribute('value')).toBe(false);
+  expect(screen.getByText('Learning word pieces')).toBeTruthy();
+  expect(screen.getByText('Time estimate unavailable')).toBeTruthy();
+});
+
+it.each(['failed', 'cancelled'] as const)(
+  'identifies the preparation step that %s',
+  async (state) => {
+    showRun({
+      ...run,
+      stage: 'finished',
+      preparation: [
+        { step: 'snapshot', state: 'reused' },
+        { step: 'vocabulary', state, error: 'Vocabulary did not publish' },
+        { step: 'training_set', state: 'pending' },
+      ],
+    });
+    expect(await screen.findByText(`Preparation ${state}`)).toBeTruthy();
+    expect(screen.getByText('Vocabulary did not publish')).toBeTruthy();
+    expect(screen.queryByRole('progressbar', { name: 'Steps done' })).toBeNull();
+  },
+);
+
+it('replaces preparation with training progress after an update', async () => {
+  const { queryClient } = showRun({
+    ...run,
+    stage: 'preparing',
+    job_status: 'pending',
+    preparation: [{ step: 'snapshot', state: 'running' }],
+  });
+  await screen.findByRole('progressbar', { name: 'Snapshot progress' });
+  vi.mocked(api.getRun).mockResolvedValue({
+    ...run,
+    stage: 'training',
+    status: 'running',
+    job_status: 'running',
+    current_step: 3,
+  });
+  await queryClient.invalidateQueries({ queryKey: ['run', 'run-1'] });
+  expect(await screen.findByRole('progressbar', { name: 'Steps done' })).toHaveProperty('value', 3);
+  expect(screen.queryByRole('progressbar', { name: 'Snapshot progress' })).toBeNull();
 });

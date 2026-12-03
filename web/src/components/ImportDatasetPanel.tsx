@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 
 import { api, type HfConfigInfo, type HfInspectResponse, type Job } from '../api/client';
+import { duration } from '../lib/training';
 import { Card, CardHead, Chip, Notice, type Tone } from './ui';
 
 const tones: Record<string, Tone> = {
@@ -23,6 +24,8 @@ interface ImportDatasetPanelProps {
 }
 
 function progress(job: Job): {
+  phase?: string;
+  eta_seconds?: number | null;
   completed: number;
   total: number;
   message: string;
@@ -32,6 +35,8 @@ function progress(job: Job): {
   failed?: number;
 } {
   const value = job.progress as {
+    phase?: string;
+    eta_seconds?: number | null;
     completed?: number;
     total?: number;
     message?: string;
@@ -41,6 +46,8 @@ function progress(job: Job): {
     failed?: number;
   };
   return {
+    phase: value.phase,
+    eta_seconds: value.eta_seconds,
     completed: value.completed ?? 0,
     total: value.total ?? 0,
     message: value.message ?? '',
@@ -64,34 +71,16 @@ export default function ImportDatasetPanel({ bucketId, onImportQueued }: ImportD
   const [importLimit, setImportLimit] = useState(500);
   const [wholeSplit, setWholeSplit] = useState(true);
   const [startRow, setStartRow] = useState(0);
-  const [trackedJobId, setTrackedJobId] = useState<string | null>(null);
-
-  // Poll background jobs to track active or recent import jobs for this collection
+  const importKey = ['jobs', 'dataset_import', bucketId];
   const jobsQuery = useQuery({
-    queryKey: ['jobs'],
-    queryFn: api.listJobs,
-    refetchInterval: 3000,
+    queryKey: importKey,
+    queryFn: () => api.collectionImport(bucketId),
+    refetchInterval: (query) => {
+      const status = query.state.data?.items[0]?.status;
+      return status === 'pending' || status === 'running' ? 3000 : false;
+    },
   });
-
-  const allJobs = jobsQuery.data?.items ?? [];
-  // Find latest import job for this collection
-  const latestImportJob = allJobs.find(
-    (j) =>
-      j.job_type === 'dataset_import' &&
-      (j.id === trackedJobId ||
-        (typeof j.payload.target_id === 'string' && j.payload.target_id === bucketId)),
-  );
-
-  // Auto-track the latest active job if not already tracking
-  useEffect(() => {
-    if (
-      !trackedJobId &&
-      latestImportJob &&
-      ['pending', 'running'].includes(latestImportJob.status)
-    ) {
-      setTrackedJobId(latestImportJob.id);
-    }
-  }, [trackedJobId, latestImportJob]);
+  const latestImportJob = jobsQuery.data?.items[0];
 
   // When job status changes or finishes, invalidate collection documents and stats
   useEffect(() => {
@@ -130,7 +119,7 @@ export default function ImportDatasetPanel({ bucketId, onImportQueued }: ImportD
       start_row: number;
     }) => api.importDataset(bucketId, params),
     onSuccess: (job) => {
-      setTrackedJobId(job.id);
+      queryClient.setQueryData(importKey, { items: [job], total: 1 });
       onImportQueued?.(job.id);
       void queryClient.invalidateQueries({ queryKey: ['jobs'] });
       void queryClient.invalidateQueries({ queryKey: ['bucket', bucketId] });
@@ -141,7 +130,8 @@ export default function ImportDatasetPanel({ bucketId, onImportQueued }: ImportD
   const changeJobMutation = useMutation({
     mutationFn: ({ id, action }: { id: string; action: 'cancel' | 'retry' }) =>
       api.changeJob(id, action),
-    onSuccess: () => {
+    onSuccess: (job) => {
+      queryClient.setQueryData(importKey, { items: [job], total: 1 });
       void queryClient.invalidateQueries({ queryKey: ['jobs'] });
       void queryClient.invalidateQueries({ queryKey: ['bucket', bucketId] });
       void queryClient.invalidateQueries({ queryKey: ['documents', bucketId] });
@@ -467,7 +457,11 @@ export default function ImportDatasetPanel({ bucketId, onImportQueued }: ImportD
                     {latestImportJob.error ? (
                       <span className="job-error">{latestImportJob.error}</span>
                     ) : (
-                      <span>{step.message || 'Waiting to start'}</span>
+                      <span>
+                        {latestImportJob.status === 'running' && step.phase === 'finalizing'
+                          ? 'Finishing import'
+                          : step.message || 'Waiting to start'}
+                      </span>
                     )}
                   </div>
                   {['failed', 'cancelled'].includes(latestImportJob.status) ? (
@@ -476,18 +470,43 @@ export default function ImportDatasetPanel({ bucketId, onImportQueued }: ImportD
                     </p>
                   ) : null}
 
-                  {/* Show counts or bounded progress */}
-                  {step.total > 0 ? (
-                    <div className="muted" style={{ fontSize: '0.875rem' }}>
-                      {step.completed} / {step.total} records ({step.imported ?? 0} imported,{' '}
-                      {step.skipped ?? 0} skipped, {step.failed ?? 0} failed)
+                  <div className="muted" style={{ fontSize: '0.875rem' }}>
+                    {step.completed.toLocaleString()}
+                    {step.total > 0 ? ` of ${step.total.toLocaleString()}` : ''} rows processed
+                    {step.total > 0
+                      ? ` (${Math.floor((100 * Math.min(step.completed, step.total)) / step.total)}%)`
+                      : ''}
+                    {step.total > 0 ||
+                    latestImportJob.status === 'pending' ||
+                    latestImportJob.status === 'running' ? (
+                      <progress
+                        aria-label="Import rows processed"
+                        max={step.total || 1}
+                        value={step.total > 0 ? step.completed : undefined}
+                        style={{ width: '100%', accentColor: 'var(--accent)' }}
+                      />
+                    ) : null}
+                    <div>
+                      {(step.imported ?? 0).toLocaleString()} imported,{' '}
+                      {(step.skipped ?? 0).toLocaleString()} skipped,{' '}
+                      {(step.failed ?? 0).toLocaleString()} failed
                     </div>
-                  ) : step.processed !== undefined && step.processed > 0 ? (
-                    <div className="muted" style={{ fontSize: '0.875rem' }}>
-                      {step.processed} records processed ({step.imported ?? 0} imported,{' '}
-                      {step.skipped ?? 0} skipped, {step.failed ?? 0} failed)
-                    </div>
-                  ) : null}
+                    {latestImportJob.status === 'running' &&
+                    !latestImportJob.cancel_requested &&
+                    step.phase === 'scan' ? (
+                      <div>
+                        {step.total > 0 && step.completed >= step.total
+                          ? 'Finishing import'
+                          : typeof step.eta_seconds === 'number' &&
+                              Number.isFinite(step.eta_seconds) &&
+                              step.eta_seconds > 0
+                            ? `Time left to process rows: about ${duration(step.eta_seconds)}`
+                            : step.total > 0
+                              ? 'Estimating time left...'
+                              : 'Time estimate unavailable'}
+                      </div>
+                    ) : null}
+                  </div>
                 </div>
               );
             })()}

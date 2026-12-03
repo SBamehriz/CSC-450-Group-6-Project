@@ -6,7 +6,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, Response
 from fastapi.responses import FileResponse
-from sqlalchemy import ColumnElement, func, select, text
+from sqlalchemy import ColumnElement, case, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -306,11 +306,19 @@ def build_manifest(target_id: uuid.UUID, session: Session = Depends(get_session)
     )
 
 
+def _job_out(job: Job) -> JobOut:
+    out = JobOut.model_validate(job)
+    if job.job_type in {"dataset_import", "snapshot_create", "tokenizer_train", "dataset_build"}:
+        out.progress = jobs.visible_progress(job).model_dump()
+    return out
+
+
 @router.get("/jobs", response_model=Page[JobOut])
 def list_jobs(
     session: Session = Depends(get_session),
     status: str | None = None,
     job_type: str | None = None,
+    target_id: uuid.UUID | None = None,
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ) -> Page[JobOut]:
@@ -320,15 +328,18 @@ def list_jobs(
         filters.append(Job.status == status)
     if job_type:
         filters.append(Job.job_type == job_type)
+    query = select(Job)
+    if target_id is not None:
+        filters.append(Job.payload["target_id"].as_string() == str(target_id))
+        if job_type == "dataset_import":
+            query = query.order_by(
+                case((Job.status == "running", 0), (Job.status == "pending", 1), else_=2)
+            )
     rows = session.scalars(
-        select(Job)
-        .where(*filters)
-        .order_by(Job.created_at.desc(), Job.id)
-        .limit(limit)
-        .offset(offset)
+        query.where(*filters).order_by(Job.created_at.desc(), Job.id).limit(limit).offset(offset)
     )
     total = session.scalar(select(func.count()).select_from(Job).where(*filters)) or 0
-    return Page(items=[JobOut.model_validate(row) for row in rows], total=total)
+    return Page(items=[_job_out(row) for row in rows], total=total)
 
 
 def _job(session: Session, job_id: uuid.UUID) -> Job:
@@ -341,7 +352,7 @@ def _job(session: Session, job_id: uuid.UUID) -> Job:
 @router.get("/jobs/{job_id}", response_model=JobOut)
 def get_job(job_id: uuid.UUID, session: Session = Depends(get_session)) -> JobOut:
     jobs.recover_jobs()
-    return JobOut.model_validate(_job(session, job_id))
+    return _job_out(_job(session, job_id))
 
 
 @router.post("/jobs/{job_id}/{action}", response_model=JobOut)
@@ -392,7 +403,8 @@ def change_job(
             job.error = None
             job.cancel_requested = False
             job.started_at = job.completed_at = None
-            job.progress = JobProgress().model_dump()
+            saved = job.result.get("counts", {}) if job.job_type == "dataset_import" else {}
+            job.progress = JobProgress(completed=saved.get("processed", 0), **saved).model_dump()
             if job.job_type == "snapshot_create":
                 target = session.get(Dataset, JobPayload.model_validate(job.payload).target_id)
                 if target:
@@ -419,7 +431,7 @@ def change_job(
         session.commit()
         if action == "retry":
             _start(session, job)
-        return JobOut.model_validate(job)
+        return _job_out(job)
 
     target = jobs.target_for(session, job)
     if action == "cancel":
@@ -439,7 +451,7 @@ def change_job(
     session.commit()
     if action == "retry":
         _start(session, job)
-    return JobOut.model_validate(job)
+    return _job_out(job)
 
 
 def _change_task(session: Session, job: Job, action: str) -> JobOut:
@@ -455,7 +467,7 @@ def _change_task(session: Session, job: Job, action: str) -> JobOut:
             finish = getattr(jobs._task_module(job.job_type), "finish", None)
             if finish is not None:
                 finish(job.id, "cancelled", job.error)
-        return JobOut.model_validate(job)
+        return _job_out(job)
     if job.job_type == "train_run":
         raise ApiError(
             409, "not_retryable", "Use Resume on the run's page to carry on from its save point."
@@ -470,7 +482,7 @@ def _change_task(session: Session, job: Job, action: str) -> JobOut:
     job.result = {}
     session.commit()
     _start_task(session, job)
-    return JobOut.model_validate(job)
+    return _job_out(job)
 
 
 def _start_task(session: Session, job: Job) -> None:
@@ -491,4 +503,4 @@ def queue_task(session: Session, kind: str, payload: dict) -> JobOut:
     """Queue one background task and wake the runner."""
     job = jobs.enqueue_task(session, kind, payload)
     _start_task(session, job)
-    return JobOut.model_validate(job)
+    return _job_out(job)

@@ -130,10 +130,10 @@ def train_tokenizer(job_id: uuid.UUID, target_id: uuid.UUID, destination: Path) 
 
     def texts():
         for index, document in enumerate(snapshot.rows("train")):
-            report(job_id, index, total, "Reading training text")
+            report(job_id, index, total, "Reading training text", phase="reading", unit="documents")
             hashes.append(document["content_hash"])
             yield from pieces(document["text"])
-        report(job_id, total, total, "Learning word pieces")
+        report(job_id, 0, 0, "Learning word pieces", phase="learning")
 
     tokenizer = BpeTokenizer(models.BPE())
     tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
@@ -145,7 +145,7 @@ def train_tokenizer(job_id: uuid.UUID, target_id: uuid.UUID, destination: Path) 
         show_progress=False,
     )
     tokenizer.train_from_iterator(texts(), trainer=trainer)
-    report(job_id, total, total, "Saving vocabulary")
+    report(job_id, 0, 0, "Saving vocabulary", phase="saving")
     if tokenizer.token_to_id("<|eos|>") != 0:
         raise ValueError("The vocabulary did not reserve token 0 for document boundaries.")
     if any(tokenizer.token_to_id(mark) != i for i, mark in enumerate(chatformat.SPECIAL_TOKENS)):
@@ -240,7 +240,14 @@ def build_dataset(job_id: uuid.UUID, target_id: uuid.UUID, destination: Path) ->
         path.touch()
         marks = destination / f"{split}.learn"
         for document in snapshot.rows(split):
-            report(job_id, completed, total_docs, f"Turning {split} text into tokens")
+            report(
+                job_id,
+                completed,
+                total_docs,
+                f"Encoding {split} text",
+                phase="encoding",
+                unit="documents",
+            )
             source = document["text"]
             ids, learn = words.encode(source)
             total_tokens += len(ids)
@@ -258,6 +265,7 @@ def build_dataset(job_id: uuid.UUID, target_id: uuid.UUID, destination: Path) ->
             counts.bytes += len(source.encode("utf-8"))
             entries.append({"id": document["id"], "content_hash": document["content_hash"]})
             completed += 1
+        report(job_id, 0, 0, f"Checking {split} tokens", phase="checking")
         stats[split] = counts.model_dump()
         manifest_splits[split] = {
             "file": path.name,
@@ -268,6 +276,7 @@ def build_dataset(job_id: uuid.UUID, target_id: uuid.UUID, destination: Path) ->
         if marks.is_file():
             # one byte per token: 1 where an imported model learns an answer
             manifest_splits[split]["learn"] = marks.name
+    report(job_id, 0, 0, "Saving training set", phase="saving")
     try:
         revision = (
             subprocess.run(
@@ -298,5 +307,4 @@ def build_dataset(job_id: uuid.UUID, target_id: uuid.UUID, destination: Path) ->
         "warnings": warnings,
     }
     _json_file(destination / "manifest.json", manifest)
-    report(job_id, completed, total_docs, "Saving training set")
     return {"stats": stats}

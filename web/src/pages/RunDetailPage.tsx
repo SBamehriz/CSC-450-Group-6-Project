@@ -34,6 +34,76 @@ function nextAction(run: Run, saves: number): 'start' | 'stop' | 'resume' | null
 
 const ACTION_LABEL = { start: 'Start training', stop: 'Stop', resume: 'Resume' } as const;
 
+const PREPARATION_LABELS = {
+  snapshot: 'Snapshot',
+  vocabulary: 'Vocabulary',
+  training_set: 'Training set',
+} as const;
+
+const PREPARATION_ACTIVITY = {
+  snapshot: 'Creating snapshot',
+  vocabulary: 'Building vocabulary',
+  training_set: 'Building training set',
+} as const;
+
+function PreparationProgress({ run }: { run: Run }) {
+  return (
+    <Card>
+      <CardHead title="Preparation" />
+      <div className="card-body stack">
+        {!run.preparation?.length ? <p role="status">{run.stage_message}</p> : null}
+        {run.preparation?.map(({ step, state, progress, error }, index) => (
+          <div key={step}>
+            <strong>{PREPARATION_LABELS[step]}</strong>{' '}
+            {state === 'reused'
+              ? 'Reused'
+              : state === 'completed'
+                ? 'Ready'
+                : state === 'cancelled'
+                  ? 'Cancelled'
+                  : state === 'failed'
+                    ? 'Failed'
+                    : state === 'running'
+                      ? 'In progress'
+                      : 'Waiting'}
+            {state === 'running' ? (
+              <div role="status">
+                <div>
+                  Step {index + 1} of 3: {PREPARATION_ACTIVITY[step]}
+                </div>
+                <div>{progress?.message}</div>
+                {progress?.unit ? (
+                  <div>
+                    {(progress.completed ?? 0).toLocaleString()}
+                    {progress.total ? ` of ${progress.total.toLocaleString()}` : ''} {progress.unit}{' '}
+                    processed
+                  </div>
+                ) : null}
+                <progress
+                  aria-label={`${PREPARATION_LABELS[step]} progress`}
+                  max={progress?.total || 1}
+                  value={progress?.unit && progress.total ? (progress.completed ?? 0) : undefined}
+                  style={{ width: '100%', accentColor: 'var(--accent)' }}
+                />
+                <div>
+                  {progress?.eta_seconds &&
+                  Number.isFinite(progress.eta_seconds) &&
+                  progress.eta_seconds > 0
+                    ? `Time left for this step: about ${duration(progress.eta_seconds)} to process ${progress.unit}`
+                    : progress?.unit && progress.total && (progress.completed ?? 0) < progress.total
+                      ? 'Estimating time left...'
+                      : 'Time estimate unavailable'}
+                </div>
+              </div>
+            ) : null}
+            {error ? <Notice tone="bad">{error}</Notice> : null}
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
 export default function RunDetailPage() {
   const { runId = '' } = useParams();
   const queryClient = useQueryClient();
@@ -116,7 +186,19 @@ export default function RunDetailPage() {
   const points = metrics.data?.items ?? [];
   const savePoints = saves.data ?? [];
   const action = nextAction(r, savePoints.length);
-  const left = isActive(r) ? secondsLeft(r) : null;
+  const preparationProblem = !r.started_at
+    ? r.preparation?.find((step) => step.state === 'failed' || step.state === 'cancelled')
+    : undefined;
+  const preparing = r.stage === 'preparing' || r.stage === 'waiting' || Boolean(preparationProblem);
+  const status =
+    preparationProblem?.state === 'failed'
+      ? 'Preparation failed'
+      : preparationProblem?.state === 'cancelled'
+        ? 'Preparation cancelled'
+        : r.stage === 'preparing'
+          ? 'Preparing'
+          : (STATUS_WORDS[r.status] ?? r.status);
+  const left = !preparing && isActive(r) ? secondsLeft(r) : null;
   const stopping = isActive(r) && change.isSuccess && change.variables === 'stop';
   const saved = r.stop_after_hours ?? null;
   const hours = typed === null ? saved : typed.trim() === '' ? null : Number(typed);
@@ -152,7 +234,9 @@ export default function RunDetailPage() {
       <div className="page-intro">
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
           <h1 className="h1">{r.name}</h1>
-          <Chip tone={STATUS_TONE[r.status] ?? 'idle'}>{STATUS_WORDS[r.status] ?? r.status}</Chip>
+          <Chip tone={preparationProblem ? 'bad' : (STATUS_TONE[r.status] ?? 'idle')}>
+            {status}
+          </Chip>
           {action ? (
             <button
               type="button"
@@ -216,92 +300,91 @@ export default function RunDetailPage() {
       {limit.error ? <Notice tone="bad">{limit.error.message}</Notice> : null}
       {r.error ? <Notice tone="bad">{r.error}</Notice> : null}
 
-      <Card>
-        <CardHead title="Progress" />
-        <div className="card-body stack">
-          {r.stage === 'waiting' || r.stage === 'preparing' ? (
-            <p className="muted" role="status">
-              {r.stage_message || 'Forge is getting the text ready first.'}
-            </p>
-          ) : null}
-          <dl className="run-numbers">
-            <div>
-              <dt>Step</dt>
-              <dd>
-                {r.current_step.toLocaleString()} of {r.max_steps.toLocaleString()}
-              </dd>
-            </div>
-            <div>
-              <dt>Word pieces seen</dt>
-              <dd>{compactNumber(r.tokens_seen)}</dd>
-            </div>
-            <div>
-              <dt>Speed</dt>
-              <dd>
-                {r.tokens_per_sec ? `${compactNumber(r.tokens_per_sec)} per second` : 'Not yet'}
-              </dd>
-            </div>
-            <div>
-              <dt>Time left</dt>
-              <dd>
-                {left !== null ? `About ${duration(left)}` : isActive(r) ? 'Measuring' : 'None'}
-              </dd>
-            </div>
-            <div>
-              <dt>Training loss</dt>
-              <dd>{number(r.loss)}</dd>
-            </div>
-            <div>
-              <dt>Best validation loss</dt>
-              <dd>{number(r.best_val_loss)}</dd>
-            </div>
-            {peak ? (
+      {preparing ? (
+        <PreparationProgress run={r} />
+      ) : (
+        <Card>
+          <CardHead title="Progress" />
+          <div className="card-body stack">
+            <dl className="run-numbers">
               <div>
-                <dt>Memory used</dt>
-                <dd>{bytesToSize(peak)} at most</dd>
-                {plannedFor ? (
-                  <dd className="hint">Forge planned for {bytesToSize(plannedFor)}.</dd>
-                ) : null}
+                <dt>Step</dt>
+                <dd>
+                  {r.current_step.toLocaleString()} of {r.max_steps.toLocaleString()}
+                </dd>
+              </div>
+              <div>
+                <dt>Word pieces seen</dt>
+                <dd>{compactNumber(r.tokens_seen)}</dd>
+              </div>
+              <div>
+                <dt>Speed</dt>
+                <dd>
+                  {r.tokens_per_sec ? `${compactNumber(r.tokens_per_sec)} per second` : 'Not yet'}
+                </dd>
+              </div>
+              <div>
+                <dt>Time left</dt>
+                <dd>
+                  {left !== null ? `About ${duration(left)}` : isActive(r) ? 'Measuring' : 'None'}
+                </dd>
+              </div>
+              <div>
+                <dt>Training loss</dt>
+                <dd>{number(r.loss)}</dd>
+              </div>
+              <div>
+                <dt>Best validation loss</dt>
+                <dd>{number(r.best_val_loss)}</dd>
+              </div>
+              {peak ? (
+                <div>
+                  <dt>Memory used</dt>
+                  <dd>{bytesToSize(peak)} at most</dd>
+                  {plannedFor ? (
+                    <dd className="hint">Forge planned for {bytesToSize(plannedFor)}.</dd>
+                  ) : null}
+                </div>
+              ) : null}
+              <div>
+                <dt>Bits per byte</dt>
+                <dd>
+                  {r.bpb !== null && r.bpb !== undefined ? r.bpb.toFixed(4) : 'Not measured yet'}
+                </dd>
+              </div>
+            </dl>
+            {(r.bpb === null || r.bpb === undefined) && !isActive(r) && savePoints.length ? (
+              <div className="row">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={computeBpbMutation.isPending}
+                  onClick={() => computeBpbMutation.mutate()}
+                >
+                  {computeBpbMutation.isPending ? 'Measuring…' : 'Measure bits per byte'}
+                </button>
+                <span className="muted">
+                  Lower is better. It scores the held-out text, so it compares models with different
+                  vocabularies.
+                </span>
               </div>
             ) : null}
-            <div>
-              <dt>Bits per byte</dt>
-              <dd>
-                {r.bpb !== null && r.bpb !== undefined ? r.bpb.toFixed(4) : 'Not measured yet'}
-              </dd>
-            </div>
-          </dl>
-          {(r.bpb === null || r.bpb === undefined) && !isActive(r) && savePoints.length ? (
-            <div className="row">
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={computeBpbMutation.isPending}
-                onClick={() => computeBpbMutation.mutate()}
-              >
-                {computeBpbMutation.isPending ? 'Measuring…' : 'Measure bits per byte'}
-              </button>
-              <span className="muted">
-                Lower is better. It scores the held-out text, so it compares models with different
-                vocabularies.
-              </span>
-            </div>
-          ) : null}
-          {computeBpbMutation.isError ? (
-            <Notice tone="bad">{computeBpbMutation.error.message}</Notice>
-          ) : null}
-          {computeBpbMutation.isSuccess && (r.bpb === null || r.bpb === undefined) ? (
-            <p className="muted">Measuring in the background. The number shows here when done.</p>
-          ) : null}
-          <progress
-            className="grow"
-            aria-label="Steps done"
-            max={r.max_steps}
-            value={r.current_step}
-            style={{ width: '100%' }}
-          />
-        </div>
-      </Card>
+            {computeBpbMutation.isError ? (
+              <Notice tone="bad">{computeBpbMutation.error.message}</Notice>
+            ) : null}
+            {computeBpbMutation.isSuccess && (r.bpb === null || r.bpb === undefined) ? (
+              <p className="muted">Measuring in the background. The number shows here when done.</p>
+            ) : null}
+            <progress
+              className="grow"
+              aria-label="Steps done"
+              max={r.max_steps}
+              value={r.current_step}
+              style={{ width: '100%' }}
+            />
+          </div>
+        </Card>
+      )}
 
       <Card>
         <CardHead title="Loss" />

@@ -121,6 +121,10 @@ def write_snapshot_streaming(
     batch_size = 100
 
     try:
+        if job_id:
+            report(
+                job_id, 0, total_docs, "Copying snapshot text", phase="copying", unit="documents"
+            )
         # Stream train documents in bounded batches
         with train_path.open("wb") as train_out, Session(get_engine()) as session:
             for i in range(0, len(train_entries), batch_size):
@@ -177,7 +181,14 @@ def write_snapshot_streaming(
                     )
                     completed += 1
                 if job_id:
-                    report(job_id, completed, total_docs, "Writing training text")
+                    report(
+                        job_id,
+                        completed,
+                        total_docs,
+                        "Writing training text",
+                        phase="copying",
+                        unit="documents",
+                    )
 
         # Stream validation documents in bounded batches
         with val_path.open("wb") as val_out, Session(get_engine()) as session:
@@ -235,8 +246,17 @@ def write_snapshot_streaming(
                     )
                     completed += 1
                 if job_id:
-                    report(job_id, completed, total_docs, "Writing validation text")
+                    report(
+                        job_id,
+                        completed,
+                        total_docs,
+                        "Writing validation text",
+                        phase="copying",
+                        unit="documents",
+                    )
 
+        if job_id:
+            report(job_id, 0, 0, "Saving snapshot", phase="saving")
         manifest = {
             "format": "forge-text-snapshot-v1",
             "dataset_id": str(dataset_id),

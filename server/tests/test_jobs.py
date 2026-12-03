@@ -408,3 +408,52 @@ def test_removing_the_snapshot_keeps_a_ready_training_set(
     assert result["status"] == "ready" and result["dataset_id"] is None
     assert result["dataset_name"] == snapshot["name"]
     assert {path.name: path.read_bytes() for path in directory.iterdir()} == before
+
+
+def test_progress_samples_survive_polling_but_not_phase_or_attempt_changes(client, db, monkeypatch):
+    monkeypatch.setattr(jobs, "recover_jobs", lambda: None)
+    now = 100.0
+    monkeypatch.setattr(jobs, "time", lambda: now)
+    job = Job(job_type="dataset_import", status="running", attempts=1)
+    db.add(job)
+    db.commit()
+    job_id = job.id
+
+    def sample(count, total=200, phase="scan", unit="rows"):
+        jobs.report(job_id, count, total, phase, phase=phase, unit=unit, processed=count)
+
+    def progress():
+        return client.get(f"/api/jobs/{job_id}").json()["progress"]
+
+    sample(50)
+    assert progress()["eta_seconds"] is None
+    now = 104
+    sample(70)
+    expected = (200 - 70) / ((70 - 50) / (104 - 100))
+    assert progress()["eta_seconds"] == expected
+    assert progress()["eta_seconds"] == expected
+    now = 140
+    assert progress()["eta_seconds"] is None
+
+    sample(70, phase="download", unit=None)
+    assert progress()["eta_seconds"] is None
+    now = 142
+    sample(70, total=0)
+    now = 146
+    sample(90, total=0)
+    assert progress()["eta_seconds"] is None
+
+    db.refresh(job)
+    job.attempts = 2
+    db.commit()
+    now = 147
+    sample(80)
+    assert progress()["eta_seconds"] is None
+    now = 151
+    sample(100)
+    assert progress()["eta_seconds"] == 20
+    for status in ("completed", "failed", "cancelled"):
+        db.refresh(job)
+        job.status = status
+        db.commit()
+        assert progress()["eta_seconds"] is None

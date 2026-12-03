@@ -274,6 +274,10 @@ class JobPayload(BaseModel):
 
 
 class JobProgress(BaseModel):
+    phase: str | None = None
+    unit: str | None = None
+    eta_seconds: float | None = None
+    sampled_at: float | None = None
     completed: int = 0
     total: int = 0
     message: str = ""
@@ -457,7 +461,19 @@ class RunCreate(BaseModel):
     hyperparams: dict = Field(default_factory=dict)
 
 
+PreparationStepName = Literal["snapshot", "vocabulary", "training_set"]
+
+
+class PreparationStep(BaseModel):
+    step: PreparationStepName
+    state: Literal["waiting", "pending", "running", "completed", "reused", "failed", "cancelled"]
+    job_id: uuid.UUID | None = None
+    progress: JobProgress | None = None
+    error: str | None = None
+
+
 class RunOut(BaseModel):
+    preparation: list[PreparationStep] = Field(default_factory=list)
     id: uuid.UUID
     name: str
     model_id: uuid.UUID

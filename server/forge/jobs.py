@@ -7,6 +7,7 @@ import sys
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from time import time
 
 from filelock import FileLock, Timeout
 from sqlalchemy import select, text
@@ -182,12 +183,29 @@ def start_runner() -> None:
         )
 
 
+PROGRESS_STALE_SECONDS = 30
+
+
+def visible_progress(job: Job) -> JobProgress:
+    progress = JobProgress.model_validate(job.progress)
+    if (
+        job.status != "running"
+        or job.cancel_requested
+        or progress.sampled_at is None
+        or time() - progress.sampled_at > PROGRESS_STALE_SECONDS
+    ):
+        progress.eta_seconds = None
+    return progress
+
+
 def report(
     job_id: uuid.UUID,
     completed: int,
     total: int,
     message: str,
     *,
+    phase: str | None = None,
+    unit: str | None = None,
     processed: int = 0,
     imported: int = 0,
     skipped: int = 0,
@@ -197,7 +215,33 @@ def report(
         job = session.get(Job, job_id)
         if job is None or job.cancel_requested:
             raise Canceled()
+        now = time()
+        previous = job.progress
+        samples = []
+        if unit and phase:
+            if (
+                previous.get("phase") == phase
+                and previous.get("unit") == unit
+                and previous.get("_attempt") == job.attempts
+            ):
+                samples = [
+                    (stamp, count)
+                    for stamp, count in previous.get("_samples", [])
+                    if 0 <= now - stamp <= PROGRESS_STALE_SECONDS and count <= completed
+                ]
+            if not samples or (now > samples[-1][0] and completed > samples[-1][1]):
+                samples = [*samples[-5:], (now, completed)]
+        eta = None
+        if len(samples) > 1 and samples[-1][1] == completed < total:
+            elapsed = samples[-1][0] - samples[0][0]
+            delta = completed - samples[0][1]
+            if elapsed > 0 and delta > 0:
+                eta = (total - completed) * elapsed / delta
         job.progress = JobProgress(
+            phase=phase,
+            unit=unit,
+            eta_seconds=eta,
+            sampled_at=samples[-1][0] if samples else None,
             completed=completed,
             total=total,
             message=message,
@@ -205,7 +249,7 @@ def report(
             imported=imported,
             skipped=skipped,
             failed=failed,
-        ).model_dump()
+        ).model_dump() | {"_attempt": job.attempts, "_samples": samples}
         session.commit()
 
 

@@ -153,6 +153,14 @@ def test_no_parquet_copy_falls_back_to_rows_and_waits_when_told_to(client, monke
 
     monkeypatch.setattr(dataset_import, "parquet_urls", no_copy)
     monkeypatch.setattr(dataset_import.time, "sleep", lambda seconds: None)
+    observed = []
+    report = dataset_import.report
+
+    def capture(job_id, **values):
+        observed.append(values)
+        report(job_id, **values)
+
+    monkeypatch.setattr(dataset_import, "report", capture)
     asked = []
 
     class Rows:
@@ -176,6 +184,43 @@ def test_no_parquet_copy_falls_back_to_rows_and_waits_when_told_to(client, monke
     _, job = start(client, 1, start_row=40)
     assert job["status"] == "completed", job
     assert len(asked) == 2 and all("/rows?" in url and "offset=40&" in url for url in asked)
+    scans = [step for step in observed if step["message"] == "Processing rows"]
+    assert [step["completed"] for step in scans] == [0, 1]
+    assert all(step["total"] == 0 for step in scans)
+    assert any(step["phase"] == "backoff" for step in observed)
+
+
+def test_rows_service_measures_the_rate_across_batches(client, monkeypatch):
+    now = 100
+    cursor = 40
+    live = []
+    real_report = dataset_import.report
+
+    def no_copy(*args):
+        raise dataset_import.NoParquetCopy()
+
+    def rows(url, headers, on_backoff):
+        nonlocal now, cursor
+        assert f"offset={cursor}&" in url
+        now += 2
+        row = {"row_idx": cursor, "row": {"text": f"Story number {cursor}."}}
+        cursor += 1
+        return {"rows": [row], "num_rows_total": 43}
+
+    def report(job_id, **values):
+        real_report(job_id, **values)
+        if values["message"] == "Fetching rows from Hugging Face":
+            live.append(client.get(f"/api/jobs/{job_id}").json()["progress"])
+
+    monkeypatch.setattr(dataset_import, "parquet_urls", no_copy)
+    monkeypatch.setattr(dataset_import, "_rows", rows)
+    monkeypatch.setattr(dataset_import, "report", report)
+    monkeypatch.setattr(jobs, "time", lambda: now)
+    _, job = start(client, 10, start_row=40)
+    assert job["status"] == "completed", job
+    assert job["progress"]["processed"] == job["progress"]["total"] == 3
+    assert live[-1]["completed"] == 2
+    assert live[-1]["eta_seconds"] == (3 - 2) / ((2 - 1) / 2)
 
 
 def test_cancelled_big_import_leaves_no_download_behind(client, db, data_dir, monkeypatch):

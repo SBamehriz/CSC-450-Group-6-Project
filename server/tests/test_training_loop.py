@@ -308,10 +308,10 @@ def test_cancel_mid_way_leaves_no_half_files_or_rows(client, db, data_dir, monke
         assert jobs.run_pending() == 1
     real_report = builds.report
 
-    def cancel_now(job_id, completed, total, message):
+    def cancel_now(job_id, completed, total, message, **progress):
         db.execute(update(Job).where(Job.id == job_id).values(cancel_requested=True))
         db.commit()
-        real_report(job_id, completed, total, message)
+        real_report(job_id, completed, total, message, **progress)
 
     monkeypatch.setattr(builds, "report", cancel_now)
     if kind == "tokenizer":

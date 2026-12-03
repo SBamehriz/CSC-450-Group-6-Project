@@ -95,7 +95,9 @@ def test_a_ready_snapshot_vocabulary_and_training_set_are_reused(client, db):
     bucket = add_source(client)
     assert create(client, bucket).status_code == 201
     assert jobs.run_pending() == 4
-    assert create(client, bucket, name="second").status_code == 201
+    second = create(client, bucket, name="second")
+    assert second.status_code == 201
+    assert [step["state"] for step in second.json()["preparation"]] == ["reused"] * 3
     assert kinds(db)[4:] == ["train_run"]
     # a changed collection gets a new snapshot, vocabulary and training set
     files = [("files", ("more.txt", b"Another lesson with new words. " * 30, "text/plain"))]
@@ -345,3 +347,42 @@ def test_a_speed_test_with_no_shape_times_a_standard_small_model(client, db):
     job = db.get(Job, uuid.UUID(response.json()["id"]))
     assert job is not None and job.payload["shape"] == STANDARD
     assert "preset" not in job.payload
+
+
+def test_preparation_is_scoped_to_run_and_reflects_worker_progress(client, db, monkeypatch):
+    first = create(client, add_source(client), name="progress one").json()
+    second = create(client, add_source(client, "other source"), name="progress two").json()
+    ids = [uuid.UUID(job_id) for job_id in first["hyperparams"]["prepare_jobs"]]
+
+    def reload(run):
+        return client.get(f"/api/runs/{run['id']}").json()
+
+    now = 100
+    monkeypatch.setattr(jobs, "time", lambda: now)
+    for index, (job_id, activity) in enumerate(
+        zip(ids, ("Copying", "Reading", "Encoding"), strict=True)
+    ):
+        step = db.get(Job, job_id)
+        step.status = "running"
+        db.commit()
+        jobs.report(job_id, 0, 100, activity, phase="work", unit="documents")
+        now += 5
+        jobs.report(job_id, 25, 100, activity, phase="work", unit="documents")
+        shown = reload(first)
+        assert shown["stage"] == "preparing" and shown["status"] == "pending"
+        progress = shown["preparation"][index]
+        assert progress["job_id"] == str(job_id)
+        assert progress["progress"]["eta_seconds"] == 15
+        assert all(item["state"] == "pending" for item in reload(second)["preparation"])
+        if index == 1:
+            jobs.report(job_id, 0, 0, "Learning word pieces", phase="learning")
+            progress = reload(first)["preparation"][index]["progress"]
+            assert progress["unit"] is None and progress["eta_seconds"] is None
+        step.status = "pending"
+        db.commit()
+
+    final = db.get(Job, ids[-1])
+    final.status, final.error = "cancelled", "Cancelled by user"
+    db.commit()
+    cancelled = reload(first)["preparation"][-1]
+    assert cancelled["state"] == "cancelled" and cancelled["error"] == "Cancelled by user"

@@ -31,6 +31,8 @@ from forge.schemas import (
     JobOut,
     MetricPointOut,
     Page,
+    PreparationStep,
+    PreparationStepName,
     RunCreate,
     RunMetricsOut,
     RunOut,
@@ -50,7 +52,8 @@ def _run_to_out(run: Run, session: Session) -> RunOut:
     job = _run_job(session, run.id)
     raw_settings = run.hyperparams.get("settings")
     base = session.get(Model, model.parent_id) if model and model.parent_id else None
-    stage, stage_message = _stage(session, run, job)
+    preparation = _preparation(session, run, dataset, build, model)
+    stage, stage_message = _stage(run, job, preparation)
 
     # Resolve BPB if recorded in metrics or associated BpbEvaluation
     bpb_val: float | None = None
@@ -92,6 +95,7 @@ def _run_to_out(run: Run, session: Session) -> RunOut:
         fine_tune=run.init_checkpoint_id is not None or base is not None,
         base_model_id=base.id if base else None,
         base_model_name=base.name if base else None,
+        preparation=preparation,
         stage=stage,
         stage_message=stage_message,
         stop_after_hours=run.hyperparams.get("stop_after_hours"),
@@ -123,20 +127,71 @@ def _run_to_out(run: Run, session: Session) -> RunOut:
     )
 
 
-def _stage(session: Session, run: Run, job: Job | None) -> tuple[str, str]:
+def _preparation(
+    session: Session,
+    run: Run,
+    dataset: Dataset | None,
+    build: DatasetBuild | None,
+    model: Model | None,
+) -> list[PreparationStep]:
+    job_ids = run.hyperparams.get("prepare_jobs") or []
+    if not job_ids and "prepare_jobs" not in run.hyperparams and (dataset is None or build is None):
+        return []
+    vocabulary_id = build.tokenizer_id if build else model.tokenizer_id if model else None
+    vocabulary = session.get(Tokenizer, vocabulary_id) if vocabulary_id else None
+    by_type = {}
+    for value in job_ids:
+        try:
+            key = uuid.UUID(str(value))
+        except ValueError:
+            continue
+        job = session.get(Job, key)
+        if job:
+            by_type[job.job_type] = job
+
+    targets: list[tuple[PreparationStepName, str, Dataset | Tokenizer | DatasetBuild | None]] = [
+        ("snapshot", "snapshot_create", dataset),
+        ("vocabulary", "tokenizer_train", vocabulary),
+        ("training_set", "dataset_build", build),
+    ]
+    steps = []
+    for step, kind, artifact in targets:
+        job = by_type.get(kind)
+        if job and (artifact is None or job.payload.get("target_id") != str(artifact.id)):
+            job = None
+        if artifact and artifact.status == "ready":
+            state = "completed" if job and job.status == "completed" else "reused"
+        elif job and job.status in {"pending", "running", "failed", "cancelled"}:
+            state = job.status
+        else:
+            state = "waiting"
+        steps.append(
+            PreparationStep(
+                step=step,
+                state=state,
+                job_id=job.id if job else None,
+                progress=jobs.visible_progress(job) if job else None,
+                error=job.error if job else None,
+            )
+        )
+    return steps
+
+
+def _stage(run: Run, job: Job | None, preparation: list[PreparationStep]) -> tuple[str, str]:
     if run.status == "completed":
         return "finished", "Finished."
     if run.status == "failed":
         return "finished", run.error or "It stopped with a problem."
     if run.status == "stopped":
         return "finished", f"Stopped at step {run.current_step:,}."
-    if run.status == "running" or (job is not None and job.status == "running"):
+    if run.status == "running" or (job is not None and job.status == "running" and not preparation):
         return "training", f"Step {run.current_step:,} of {run.max_steps:,}."
     # the snapshot, vocabulary and training set jobs POST /api/train lined up
-    for job_id in run.hyperparams.get("prepare_jobs", []):
-        step = session.get(Job, uuid.UUID(job_id))
-        if step is not None and step.status == "running":
-            said = step.progress.get("message")
+    for step in preparation:
+        if step.state in {"failed", "cancelled"}:
+            return "finished", step.error or f"Preparation {step.state}."
+        if step.state == "running":
+            said = step.progress.message if step.progress else None
             return (
                 "preparing",
                 f"Getting the text ready: {said}." if said else "Getting the text ready.",

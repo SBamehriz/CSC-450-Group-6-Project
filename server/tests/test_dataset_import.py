@@ -99,11 +99,12 @@ def test_a_limit_stops_early(client, db, hub):
 def test_a_retry_carries_on_without_repeats(client, db, hub, monkeypatch):
     monkeypatch.setattr(dataset_import, "TARGET_FILES", 12)
     real = dataset_import.report
-    calls = {"n": 0}
+    interrupted = False
 
     def flaky(*args, **values):
-        calls["n"] += 1
-        if calls["n"] == 6:
+        nonlocal interrupted
+        if values.get("message") == "Downloading data file 2 of 3" and not interrupted:
+            interrupted = True
             raise RuntimeError("The network went away.")
         real(*args, **values)
 
@@ -117,7 +118,10 @@ def test_a_retry_carries_on_without_repeats(client, db, hub, monkeypatch):
     cursor = job.result["cursor"]
     assert cursor["file"] >= 1 and job.result["counts"]["imported"] > 0
 
-    assert client.post(f"/api/jobs/{job.id}/retry").status_code == 200
+    retry = client.post(f"/api/jobs/{job.id}/retry")
+    assert retry.status_code == 200
+    assert retry.json()["progress"]["processed"] == job.result["counts"]["processed"]
+    assert retry.json()["progress"]["eta_seconds"] is None
     jobs.run_pending()
     job = _job(db, job.id)
     assert job.status == "completed", job.error
@@ -225,3 +229,34 @@ def test_column_use_reads_every_way_of_writing_a_column():
     assert dataset_import.column_use({"_type": "Sequence", "feature": turn}) == "chat"
     assert dataset_import.column_use({"dtype": "int64", "_type": "Value"}) is None
     assert dataset_import.column_use({"_type": "List", "feature": {"dtype": "string"}}) is None
+
+
+def test_file_import_reports_effective_total_after_offset(client, db, hub, monkeypatch):
+    from forge import jobs
+
+    now = 100
+    monkeypatch.setattr(jobs, "time", lambda: now)
+    real = dataset_import.report
+    observed = []
+
+    def capture(job_id, **progress):
+        nonlocal now
+        now += 2
+        real(job_id, **progress)
+        if progress.get("phase") == "scan":
+            observed.append(client.get(f"/api/jobs/{job_id}").json()["progress"])
+
+    monkeypatch.setattr(dataset_import, "report", capture)
+    bucket_id = _bucket(client)
+    response = start(
+        client, bucket_id, dataset="someone/stories", config="cosmo", start_row=4000, limit=1000
+    )
+    jobs.run_pending()
+    job = _job(db, response.json()["id"])
+    assert job.status == "completed", job.error
+    assert job.progress["processed"] == job.progress["total"] == 500
+    assert observed[0]["completed"] == 0 and observed[0]["total"] == 500
+    filters = {"job_type": "dataset_import", "target_id": bucket_id, "limit": 1}
+    assert client.get("/api/jobs", params=filters).json()["items"][0]["id"] == str(job.id)
+    other = _bucket(client, "unrelated")
+    assert client.get("/api/jobs", params=filters | {"target_id": other}).json()["items"] == []

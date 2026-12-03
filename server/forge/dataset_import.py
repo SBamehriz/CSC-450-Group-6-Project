@@ -412,14 +412,33 @@ def import_dataset(job_id: uuid.UUID) -> None:
         import_limit = int(payload["limit"]) if payload.get("limit") else None
         start = int(payload.get("start_row") or 0)
         use = payload.get("use")
-        pinned = job.result.get("revision")
+        saved = job.result
+        pinned = saved.get("revision")
+    counts = {
+        **dict.fromkeys(("processed", "imported", "skipped", "failed"), 0),
+        **saved.get("counts", {}),
+    }
+    report(
+        job_id,
+        completed=counts["processed"],
+        total=0,
+        message="Finding source data",
+        phase="source",
+        **counts,
+    )
 
     # Resolve and pin to immutable commit revision; a retry keeps the first one
-    canonical_id, resolved_revision = resolve_dataset(dataset_input)
-    resolved_revision = pinned or resolved_revision
+    if pinned and saved.get("canonical_id"):
+        canonical_id, resolved_revision = saved["canonical_id"], pinned
+    else:
+        canonical_id, resolved_revision = resolve_dataset(dataset_input)
+        resolved_revision = pinned or resolved_revision
 
     # Save pinned source metadata onto collection
     with Session(get_engine()) as session:
+        current = session.get(Job, job_id)
+        if current is not None:
+            current.result = saved | {"revision": resolved_revision, "canonical_id": canonical_id}
         bucket = session.get(Bucket, bucket_id)
         if bucket is not None:
             bucket.source_dataset = canonical_id
@@ -434,7 +453,7 @@ def import_dataset(job_id: uuid.UUID) -> None:
     total = 0
     try:
         schema = inspect_dataset(canonical_id)
-        for cfg in schema.configs:
+        for cfg in schema.configs if schema.sha == resolved_revision else []:
             if cfg.name == config:
                 for sp in cfg.splits:
                     if sp.name == split and sp.num_examples is not None:
@@ -449,26 +468,25 @@ def import_dataset(job_id: uuid.UUID) -> None:
         log.warning("Could not determine total examples for %s: %s", canonical_id, problem)
 
     headers = get_hf_headers()
-    processed = 0
-    imported = 0
-    skipped = 0
-    failed = 0
+    processed, imported, skipped, failed = (
+        counts[key] for key in ("processed", "imported", "skipped", "failed")
+    )
     repeats = 0
 
     report(
         job_id,
-        completed=0,
+        completed=processed,
         total=total,
-        message=f"Starting import from {canonical_id}...",
-        processed=0,
-        imported=0,
-        skipped=0,
-        failed=0,
+        message=f"Finding files for {canonical_id}",
+        phase="source",
+        **counts,
     )
 
     # the dataset's own files; the hub's converted copy only when it has none Forge reads
     partial = False
     try:
+        if saved.get("source") == "rows":
+            raise NoParquetCopy()
         urls = data_file_urls(canonical_id, resolved_revision, config, split)
         if not urls:
             urls = parquet_urls(canonical_id, config, split)
@@ -485,7 +503,7 @@ def import_dataset(job_id: uuid.UUID) -> None:
             split,
             text_column,
             import_limit,
-            total,
+            0 if partial else total,
             urls,
             use,
             partial,
@@ -493,8 +511,24 @@ def import_dataset(job_id: uuid.UUID) -> None:
         )
         return
 
-    offset = start
-    end = start + import_limit if import_limit else None
+    offset = start + processed
+    cap = total or import_limit
+    end = start + cap if cap is not None else None
+
+    def say(message: str, phase: str) -> None:
+        report(
+            job_id,
+            completed=processed,
+            total=total,
+            message=message,
+            phase=phase,
+            unit="rows" if phase == "scan" else None,
+            processed=processed,
+            imported=imported,
+            skipped=skipped,
+            failed=failed,
+        )
+
     while end is None or offset < end:
         # Check cancellation
         with Session(get_engine()) as session:
@@ -510,12 +544,21 @@ def import_dataset(job_id: uuid.UUID) -> None:
             f"&offset={offset}&length={current_batch_size}"
         )
 
-        rows_data = _rows(url, headers)
+        # Routine page requests are part of rows-service throughput. A retry backoff
+        # clears the window, unlike an ordinary fetch at the same row count.
+        say("Fetching rows from Hugging Face", "scan")
+        rows_data = _rows(url, headers, lambda: say("Retrying the rows request", "backoff"))
 
-        rows = rows_data.get("rows", [])
+        rows = rows_data.get("rows", [])[:current_batch_size]
+        source_size = rows_data.get("num_rows_total")
+        if isinstance(source_size, int) and source_size > start and not rows_data.get("partial"):
+            remaining = source_size - start
+            total = min(import_limit or remaining, remaining)
+            end = start + total
         if not rows:
             break
 
+        say("Processing rows", "scan")
         with Session(get_engine()) as session:
             for item in rows:
                 row_dict = item.get("row", {})
@@ -588,27 +631,23 @@ def import_dataset(job_id: uuid.UUID) -> None:
                 session.flush()
                 imported += 1
 
+            resumed = session.get(Job, job_id)
+            if resumed is not None:
+                resumed.result = resumed.result | {
+                    "source": "rows",
+                    "revision": resolved_revision,
+                    "counts": dict(
+                        processed=processed, imported=imported, skipped=skipped, failed=failed
+                    ),
+                }
             session.commit()
 
         offset += len(rows)
 
-        counts = f"{imported} imported, {skipped} skipped, {failed} failed"
-        if total > 0:
-            msg = f"{processed} / {total} records ({counts})"
-        else:
-            msg = f"{processed} records processed ({counts})"
+        say("Processing rows", "scan")
 
-        report(
-            job_id,
-            completed=processed,
-            total=total,
-            message=msg,
-            processed=processed,
-            imported=imported,
-            skipped=skipped,
-            failed=failed,
-        )
-
+    total = processed
+    say("Finishing import", "finalizing")
     if imported == 0 and failed > 0:
         raise RuntimeError(
             f"Import failed: all {failed} records failed to read column '{text_column}'."
@@ -630,6 +669,7 @@ def import_dataset(job_id: uuid.UUID) -> None:
         completed=processed,
         total=total,
         message=summary_msg,
+        phase="finalizing",
         processed=processed,
         imported=imported,
         skipped=skipped,
@@ -637,7 +677,7 @@ def import_dataset(job_id: uuid.UUID) -> None:
     )
 
 
-def _rows(url: str, headers: dict[str, str]) -> dict:
+def _rows(url: str, headers: dict[str, str], on_backoff=lambda: None) -> dict:
     for attempt in range(ROWS_RETRIES + 1):
         try:
             req = urllib.request.Request(url, headers=headers)
@@ -645,6 +685,7 @@ def _rows(url: str, headers: dict[str, str]) -> dict:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as err:
             if err.code == 429 and attempt < ROWS_RETRIES:
+                on_backoff()
                 time.sleep(min(60, 2**attempt))
                 continue
             raise RuntimeError(f"Hugging Face API returned error {err.code}: {err.reason}") from err
@@ -790,7 +831,7 @@ def data_file_urls(canonical_id: str, revision: str, config: str, split: str) ->
     return [f"{base}/{urllib.parse.quote(path)}" for path in paths]
 
 
-def fetch(url: str, path: Path) -> None:
+def fetch(url: str, path: Path, on_backoff=lambda: None) -> None:
     """Download one data file, trying a few times; a stopped download carries on from its part."""
     from huggingface_hub.errors import (
         EntryNotFoundError,
@@ -820,6 +861,7 @@ def fetch(url: str, path: Path) -> None:
                 ) from err
             problem = err
         if attempt + 1 < TRIES:
+            on_backoff()
             time.sleep(WAIT * 2**attempt)
     raise RuntimeError(
         f"Could not download a data file from Hugging Face after {TRIES} tries ({problem}). "
@@ -956,7 +998,6 @@ def _import_from_parquet(
     rows_per_file = max(1, -(-size // TARGET_FILES)) if size else PACK_ROWS
     folder = get_settings().data_dir / "imports" / str(job_id)
     folder.mkdir(parents=True, exist_ok=True)
-    total = total or limit or 0
     # a retry carries on from the place saved with the last file written
     with Session(get_engine()) as session:
         job = session.get(Job, job_id)
@@ -974,8 +1015,16 @@ def _import_from_parquet(
     skip = 0 if saved.get("cursor") else start
     named = f"hf_{config}_{split}_from{start}" if start else f"hf_{config}_{split}"
 
-    def say(message: str) -> None:
-        report(job_id, completed=counts["processed"], total=total, message=message, **counts)
+    def say(message: str, phase: str = "scan") -> None:
+        report(
+            job_id,
+            completed=counts["processed"],
+            total=total,
+            message=message,
+            phase=phase,
+            unit="rows" if phase == "scan" else None,
+            **counts,
+        )
 
     def full() -> bool:
         return limit is not None and counts["processed"] >= limit
@@ -998,6 +1047,7 @@ def _import_from_parquet(
                 pack.append(text)
                 chars += len(text)
         if counts["processed"] == CHECK_ROWS and unusable * 2 > CHECK_ROWS:
+            say("Checking the text column")
             raise RuntimeError(
                 f"Most of the first {CHECK_ROWS:,} values in the column '{text_column}' could "
                 f"not be used ({unusable:,} were empty, not text or not a usable conversation). "
@@ -1054,7 +1104,7 @@ def _import_from_parquet(
                 counts["skipped"] += len(pack)
             job = session.get(Job, job_id)
             if job is not None:
-                job.result = {
+                job.result = job.result | {
                     "revision": revision,
                     "cursor": {"file": file_index, "row": row},
                     "counts": dict(counts),
@@ -1073,10 +1123,10 @@ def _import_from_parquet(
                 if known is not None and known <= skip:
                     skip -= known
                     continue
-            say(f"Downloading data file {index + 1} of {len(urls)}")
+            say(f"Downloading data file {index + 1} of {len(urls)}", "download")
             path = folder / f"{index:05d}{_suffix(urls[index]) or '.parquet'}"
             if not path.is_file():
-                fetch(urls[index], path)
+                fetch(urls[index], path, lambda: say("Retrying the download", "backoff"))
             consumed = cursor["row"] if index == cursor["file"] else 0
             if skip:
                 here = _rows_in(path, text_column)
@@ -1085,6 +1135,7 @@ def _import_from_parquet(
                     path.unlink(missing_ok=True)
                     continue
                 consumed, skip = skip, 0
+            say("Processing rows")
             with contextlib.closing(_values(path, text_column, consumed)) as batches:
                 for values in batches:
                     for value in values:
@@ -1094,13 +1145,11 @@ def _import_from_parquet(
                         take(value)
                         if len(pack) >= rows_per_file or chars >= PACK_CHARS:
                             write_pack(index, consumed)
-                    say(
-                        f"{counts['processed']:,} / {total:,} records ({counts['imported']:,} "
-                        f"imported in {parts:,} files, {counts['skipped']:,} skipped, "
-                        f"{counts['failed']:,} failed)"
-                    )
+                    say("Processing rows")
                     if full():
                         break
+            if full() or index == len(urls) - 1:
+                say("Finishing import", "finalizing")
             if full():
                 write_pack(index, consumed)
             else:
@@ -1129,4 +1178,5 @@ def _import_from_parquet(
         message += (
             ". Hugging Face only has a partial copy of this split, so only its first part was read."
         )
-    say(message)
+    total = counts["processed"]
+    say(message, "finalizing")

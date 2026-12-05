@@ -248,9 +248,14 @@ textarea.chat-box {
   font-weight: 500;
 }
 
+/* the dots sit low, so lift them a bit */
 .chat-item-more {
-  padding: 0 var(--s2);
+  min-width: 32px;
+  padding: 0 var(--s2) 0.4em;
   color: var(--ink-muted);
+  font-size: 1.125rem;
+  font-weight: 700;
+  line-height: 1;
 }
 
 .chat-item-title:hover:not(:disabled),
@@ -270,8 +275,8 @@ textarea.chat-box {
   padding: var(--s1) var(--s2) var(--s2);
 }
 
-/* narrow screens put the list on top */
-@media (max-width: 900px) {
+/* narrow screens put the list on top, same width where the top bar shows up */
+@media (max-width: 960px) {
   .chat-layout {
     grid-template-columns: minmax(0, 1fr);
   }

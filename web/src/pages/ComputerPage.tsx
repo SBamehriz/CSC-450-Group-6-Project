@@ -204,19 +204,17 @@ function DeleteAllDataCard() {
           Remove every collection and its documents. Your models, runs and chats stay.
         </p>
         {!asking ? (
-          <div>
-            <button
-              type="button"
-              className="btn"
-              disabled={remove.isPending}
-              onClick={() => {
-                remove.reset();
-                setAsking(true);
-              }}
-            >
-              Delete all data
-            </button>
-          </div>
+          <button
+            type="button"
+            className="btn"
+            disabled={remove.isPending}
+            onClick={() => {
+              remove.reset();
+              setAsking(true);
+            }}
+          >
+            Delete all data
+          </button>
         ) : (
           <>
             <label className="field">

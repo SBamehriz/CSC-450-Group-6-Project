@@ -3,12 +3,13 @@ import json
 import re
 import shutil
 import uuid
+from importlib.util import find_spec
 from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from forge import gpu
+from forge import gpu, placement
 from forge.config import ensure_data_dir, get_settings
 from forge.db import get_engine
 from forge.jobs import JobFailed, report
@@ -49,10 +50,7 @@ def listing(repo_id: str, revision: str) -> tuple[dict, dict]:
     try:
         info = api.model_info(repo_id, revision=revision, files_metadata=True, timeout=TIMEOUT)
     except GatedRepoError as problem:
-        raise Refused(
-            f"{repo_id} is gated. Accept its terms on huggingface.co and sign in on this "
-            "computer first."
-        ) from problem
+        raise Refused(_gated(repo_id, problem)) from problem
     except RepositoryNotFoundError as problem:
         raise Refused(f"There is no model called {repo_id} on the hub.") from problem
     except RevisionNotFoundError as problem:
@@ -77,10 +75,31 @@ def listing(repo_id: str, revision: str) -> tuple[dict, dict]:
     }
 
 
+def _gated(repo_id: str, problem: Exception) -> str:
+    # 401 is nobody signed in, 403 is signed in but not let in yet
+    status = getattr(getattr(problem, "response", None), "status_code", None)
+    if status == 403:
+        return (
+            f"{repo_id} is gated and this Hugging Face account can't open it yet. Accept its "
+            "terms on huggingface.co and wait until access is granted."
+        )
+    return (
+        f"{repo_id} is gated. Accept its terms on huggingface.co and sign in on this "
+        "computer first."
+    )
+
+
 def read_small(repo_id: str, commit: str, name: str) -> bytes:
     from huggingface_hub import hf_hub_download
+    from huggingface_hub.utils import GatedRepoError
 
-    return Path(hf_hub_download(repo_id, name, revision=commit)).read_bytes()
+    # a gated model lists its files to anyone, so this is where it first says no
+    try:
+        return Path(hf_hub_download(repo_id, name, revision=commit)).read_bytes()
+    except GatedRepoError as problem:
+        raise Refused(_gated(repo_id, problem)) from problem
+    except OSError as problem:
+        raise Refused(f"Could not read {name} from the Hugging Face hub ({problem}).") from problem
 
 
 def fetch(repo_id: str, commit: str, name: str, folder: Path) -> Path:
@@ -141,6 +160,11 @@ def plan(repo_id: str, revision: str, on_cpu: bool) -> dict:
         if name.endswith(".safetensors") and not files[name]["sha256"]:
             raise Refused(f"The hub lists no checksum for {name}, so it can't be checked.")
     config = json.loads(read_small(repo_id, facts["commit"], "config.json"))
+    if "vision_config" in config or "audio_config" in config:
+        raise Refused(
+            "This model also takes pictures or sound, and Forge works with text only. Choose a "
+            "text model."
+        )
     shape = shape_of(config)
     weight_bytes = sum(files[name]["size"] for name in weights if name.endswith(".safetensors"))
     needed_disk = sum(files[name]["size"] for name in wanted)
@@ -151,12 +175,21 @@ def plan(repo_id: str, revision: str, on_cpu: bool) -> dict:
             f"{max(free_disk, 0) / 1e9:.2f} GB is free (keeping 1 GB spare)."
         )
     run_bytes = int(weight_bytes * RUN_OVERHEAD)
-    cards = gpu.read().cards
-    free_card = max((card.free_bytes for card in cards), default=None)
-    if free_card is not None and run_bytes > free_card and not on_cpu:
+    reading = gpu.read()
+    room = [card.free_bytes for card in reading.cards]
+    free_card = sum(room) if room else None
+    # on one card, over all of them, or packed into fewer bits: any way that holds it will do
+    stored = 16 if str(config.get("dtype") or config.get("torch_dtype")) != "float32" else 32
+    packs = reading.torch == "cuda" and find_spec("bitsandbytes") is not None
+    ladder = tuple(bits for bits in placement.BITS if bits <= stored and (bits >= 16 or packs))
+    parameters = facts["parameters"] or weight_bytes * 8 // stored
+    held = placement.place(
+        parameters, room, ladder, embeddings=shape["vocab_size"] * shape["d_model"]
+    )
+    if room and held is None and not on_cpu:
         raise Refused(
-            f"This model needs about {run_bytes / 1e9:.1f} GB to run and the graphics card has "
-            f"{free_card / 1e9:.1f} GB free. Close other programs that use the card, choose a "
+            f"This model needs about {run_bytes / 1e9:.1f} GB to run and the graphics cards have "
+            f"{sum(room) / 1e9:.1f} GB free in all. Close other programs that use them, choose a "
             "smaller model, or tick Run it on the CPU (slower)."
         )
     return {
@@ -167,7 +200,7 @@ def plan(repo_id: str, revision: str, on_cpu: bool) -> dict:
         "files": {name: files[name] for name in wanted},
         "config": config,
         "shape": shape,
-        "parameters": facts["parameters"] or weight_bytes // 2,
+        "parameters": parameters,
         "weight_bytes": weight_bytes,
         "run_bytes": run_bytes,
         "free_card_bytes": free_card,

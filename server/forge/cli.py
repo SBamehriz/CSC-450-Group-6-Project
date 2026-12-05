@@ -163,6 +163,80 @@ def cmd_speed_test(args: argparse.Namespace) -> None:
         print(f"Peak card memory: {peak / 2**30:.2f} GB")
 
 
+def _share(row: dict) -> str:
+    if row["metric"] == "bits_per_byte":
+        return f"{row['score']:.3f} bits per byte"
+    text = f"{row['score']:.1%}"
+    if row.get("low") is not None and row.get("high") is not None:
+        text += f"  ({row['low']:.1%} to {row['high']:.1%})"
+    if row.get("chance") is not None:
+        text += f"  chance {row['chance']:.0%}"
+    return text
+
+
+def cmd_bench(args: argparse.Namespace) -> None:
+    from forge import harness
+    from forge.compare_api import start_benchmark
+    from forge.schemas import BenchmarkCreate
+
+    if args.list:
+        for one in harness.BENCHMARKS:
+            print(f"{one.group:24}{one.task:22}{one.name}  ({one.questions:,} questions)")
+        return
+    if not args.model:
+        raise Problem("Say which model: forge bench --model NAME. `forge list models` shows them.")
+    limit = args.limit
+    if args.tasks:
+        tasks = [task.strip() for task in args.tasks.split(",") if task.strip()]
+    elif args.set.lower() == "all":
+        tasks = None
+    elif args.set.lower() == "quick":
+        tasks = [one.task for one in harness.BENCHMARKS if one.quick]
+        limit = limit or 200
+    else:
+        tasks = [one.task for one in harness.BENCHMARKS if one.group.lower() == args.set.lower()]
+        if not tasks:
+            sets = ", ".join(dict.fromkeys(one.group for one in harness.BENCHMARKS))
+            raise Problem(f"No set called {args.set!r}. The sets are: quick, all, {sets}.")
+    with _session() as session:
+        model = _find(session, Model, args.model, "model")
+        payload = BenchmarkCreate(
+            model_id=model.id,
+            tasks=tasks,
+            limit=limit,
+            fewshot=args.fewshot,
+            fetch_only=args.get_only,
+            device=args.device,
+        )
+        job = _api(start_benchmark, payload, session)
+        name = model.name
+    print(f"Benchmarks for {name}. Ctrl+C stops after the one being answered.", flush=True)
+    try:
+        done = _wait_job(job.id)
+    except KeyboardInterrupt:
+        with _session() as session:
+            stopping = session.get(Job, job.id)
+            assert stopping is not None
+            stopping.cancel_requested = True
+            session.commit()
+        done = _wait_job(job.id)
+    if done.status != "completed":
+        raise Problem(done.error or f"The benchmarks {done.status}.")
+    result = done.result
+    if args.get_only:
+        print(f"The questions of {len(result.get('fetched', []))} benchmarks are on this computer.")
+        return
+    for row in result.get("scores", []):
+        asked = f"{row['questions']:,} questions" if row.get("questions") else ""
+        print(f"{row['name']:28}{_share(row)}  {asked}")
+    for row in result.get("failed", []):
+        print(f"{row['name']:28}no score: {row['reason']}")
+    for row in result.get("refused", []):
+        print(f"{row['name']:28}not run: {row['reason']}")
+    if result.get("stopped"):
+        print("Stopped early. The scores above are kept.")
+
+
 def cmd_budget(args: argparse.Namespace) -> None:
     from forge.measure_api import BUDGET_SHARE, estimate
     from forge.train.plan import SHAPE_KEYS, shape_for
@@ -493,6 +567,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     page = commands.add_parser("sweep", help="short runs to pick learning rate and batch size")
     _train_flags(page, sweep=True)
+
+    page = commands.add_parser("bench", help="run benchmarks on a model")
+    page.add_argument("--model", help="the model, by name or id")
+    page.add_argument("--set", default="quick", help="quick (the default), all, or a set's name")
+    page.add_argument("--tasks", help="single benchmarks by task name, with commas between")
+    page.add_argument("--limit", type=int, help="the most questions of each benchmark")
+    page.add_argument("--fewshot", type=int, help="solved examples shown before each question")
+    page.add_argument("--get-only", action="store_true", help="only download the questions")
+    page.add_argument("--list", action="store_true", help="show every benchmark and its set")
+    page.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     return parser
 
 
@@ -504,6 +588,7 @@ HANDLERS = {
     "train": cmd_train,
     "stop": cmd_stop,
     "sweep": cmd_sweep,
+    "bench": cmd_bench,
 }
 
 

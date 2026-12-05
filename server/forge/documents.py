@@ -89,7 +89,7 @@ def _load(session: Session, document_id: uuid.UUID) -> Document:
 def _require_bucket(session: Session, bucket_id: uuid.UUID) -> Bucket:
     bucket = session.get(Bucket, bucket_id)
     if bucket is None:
-        raise ApiError(404, "not_found", "No bucket with that id.")
+        raise ApiError(404, "not_found", "No collection with that id.")
     return bucket
 
 
@@ -349,7 +349,7 @@ def move_document(
             raise ApiError(
                 409,
                 "duplicate_in_target",
-                f"That bucket already has this exact text, as {twin.filename}.",
+                f"That collection already has this exact text, as {twin.filename}.",
             )
 
     document.bucket_id = payload.bucket_id

@@ -48,7 +48,7 @@ export default function OverviewPage() {
       ) : (
         <>
           <div className="overview-metrics">
-            <Metric label="Buckets" value={stats.data.buckets} />
+            <Metric label="Collections" value={stats.data.buckets} />
             <Metric label="Documents" value={stats.data.documents} />
             <Metric label="Parsed" value={stats.data.parsed_documents} />
             <Metric label="Flagged for review" value={stats.data.flagged_documents} />
@@ -56,8 +56,8 @@ export default function OverviewPage() {
           </div>
           <p className="muted">
             {compactNumber(stats.data.chars)} parsed characters · {compactNumber(stats.data.words)}{' '}
-            words · about {compactNumber(stats.data.est_tokens)} tokens. Token counts here are
-            estimates.
+            words · about {compactNumber(stats.data.est_tokens)} word pieces. Word piece counts here
+            are estimates.
           </p>
           {buckets.data && !buckets.error ? (
             <DataSteps buckets={buckets.data.items} stats={stats.data} />
@@ -68,7 +68,7 @@ export default function OverviewPage() {
         <ErrorBox message={buckets.error.message} onRetry={() => void buckets.refetch()} />
       ) : buckets.isPending ? (
         <p className="muted" role="status">
-          Loading buckets…
+          Loading collections…
         </p>
       ) : buckets.data.items.length ? (
         <AddData buckets={buckets.data.items} />
@@ -76,7 +76,7 @@ export default function OverviewPage() {
         <Card>
           <div className="card-body stack">
             <h2 className="h2">Start with your data</h2>
-            <p className="muted">Create a bucket for one source of text, then add files.</p>
+            <p className="muted">Create a collection for one source of text, then add files.</p>
             <div>
               <Link className="btn btn-primary" to="/data">
                 Create a collection
@@ -142,8 +142,8 @@ export default function OverviewPage() {
             </ul>
           )}
           <p className="muted activity-note">
-            Latest document records with their current bucket and status. Deleted records leave this
-            list.
+            Latest document records with their current collection and status. Deleted records leave
+            this list.
           </p>
         </div>
       </Card>

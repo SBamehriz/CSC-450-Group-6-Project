@@ -37,6 +37,8 @@ hub = [
     "huggingface-hub>=0.25",
     "safetensors>=0.4",
     "transformers>=4.44",
+    # spreads a model over cards, or over a card and main memory
+    "accelerate>=0.26",
 ]
 # fine-tuning with small added weights; QLoRA needs an NVIDIA card
 lora = [
@@ -46,6 +48,9 @@ lora = [
 # benchmarks through EleutherAI's harness
 bench = [
     "lm-eval>=0.4.13",
+    # IFEval's checks
+    "langdetect>=1.0.9",
+    "immutabledict>=4",
     "accelerate>=0.26",
 ]
 converter = [

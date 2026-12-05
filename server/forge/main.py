@@ -18,10 +18,12 @@ from forge import (
     datasets,
     documents,
     eval_api,
+    exams,
     jobs,
     jobs_api,
     measure_api,
     models_api,
+    openai_api,
     overview,
     plan_api,
     runs_api,
@@ -74,10 +76,12 @@ def create_app() -> FastAPI:
     api.include_router(eval_api.router)
     api.include_router(measure_api.router)
     api.include_router(compare_api.router)
+    api.include_router(exams.router)
     api.include_router(plan_api.router)
     api.include_router(chat_api.router)
     api.include_router(chat_saves_api.router)
     app.include_router(api)
+    app.include_router(openai_api.router)
 
     _guard(app)
     _serve_interface(app)

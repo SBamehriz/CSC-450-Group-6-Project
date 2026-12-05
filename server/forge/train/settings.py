@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, model_validator
 class TrainSettings(BaseModel):
     batch_size: int = Field(default=16, ge=1, le=4096)
     micro_batch_size: int = Field(default=0, ge=0, le=4096)
-    max_steps: int = Field(default=1000, ge=1, le=10_000_000)
+    max_steps: int = Field(default=1000, ge=1, le=10_000_000_000)
     learning_rate: float = Field(default=6e-4, gt=0.0, le=1.0)
     warmup_steps: int = Field(default=-1, ge=-1)
     weight_decay: float = Field(default=0.1, ge=0.0, le=1.0)

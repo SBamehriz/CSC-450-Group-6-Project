@@ -20,6 +20,8 @@ export type Answer = {
   seconds?: number;
   // hit the length limit
   long?: boolean;
+  // how the model is held, when it is not simply on one card
+  placed?: string;
   error?: string;
 };
 
@@ -59,7 +61,15 @@ export type Action =
   | { type: 'ask'; text: string; seed: number }
   | { type: 'retry'; at: number; column: number }
   | { type: 'piece'; at: number; column: number; text: string }
-  | { type: 'done'; at: number; column: number; pieces: number; seconds: number; long: boolean }
+  | {
+      type: 'done';
+      at: number;
+      column: number;
+      pieces: number;
+      seconds: number;
+      long: boolean;
+      placed?: string;
+    }
   | { type: 'error'; at: number; column: number; message: string }
   | { type: 'stop' }
   | { type: 'clear' }
@@ -119,6 +129,7 @@ export function reduce(chat: Chat, action: Action): Chat {
         pieces: action.pieces,
         seconds: action.seconds,
         long: action.long,
+        placed: action.placed,
       }));
     case 'error':
       return update(chat, action.at, action.column, (a) => ({
@@ -207,6 +218,7 @@ export async function answer(
         pieces: event.tokens,
         seconds: event.seconds,
         long: event.stopped === 'length',
+        placed: event.placed || undefined,
       });
   };
   try {

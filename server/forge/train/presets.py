@@ -1,10 +1,13 @@
 from dataclasses import dataclass
 
-MAX_N_LAYER = 128
-MAX_D_MODEL = 8192
+from forge import placement
+
+# wide enough for models of trillions of weights; the hardware is the real limit
+MAX_N_LAYER = 1024
+MAX_D_MODEL = 65536
 MAX_DROPOUT = 0.2
 MIN_CTX = 64
-MAX_CTX = 8192
+MAX_CTX = 131072
 # token files hold unsigned 16-bit numbers
 MAX_VOCAB = 65535
 CTX_MULTIPLE = 64
@@ -97,11 +100,23 @@ def estimate_vram_bytes(config: ModelConfig, micro_batch_seqs: int = 8) -> int:
     return sum(training_memory(config, micro_batch_seqs).values())
 
 
+def training_split(config: ModelConfig, micro_batch_seqs: int, room: list[int]):
+    """A card for each block of a model too big for one card, or None when they are too small."""
+    needs = training_memory(config, micro_batch_seqs)
+    per_weight = TRAINED_BYTES + HALF_BYTES
+    embeddings = (config.vocab_size + config.ctx_len) * config.d_model
+    blocks = (count_params(config) - embeddings) * per_weight
+    block = (blocks + needs["activations"] + needs["attention"]) // config.n_layer
+    # the embeddings and the answer sit with the first block
+    first = embeddings * per_weight + needs["logits"]
+    return placement.split([block] * config.n_layer, first, room, CUDA_CONTEXT_BYTES)
+
+
 TUNING = ("lora", "qlora")
+# bits a weight of the frozen model: LoRA keeps it as halves, QLoRA packs it
+TUNING_BITS = {"lora": 16, "qlora": 4}
 LORA_RANK = 16
 LORA_ALPHA = 2 * LORA_RANK
-# four bits a weight, plus what is kept beside them
-FOUR_BIT_BYTES = 0.6
 
 
 def tuned_with(config: dict) -> str | None:
@@ -125,12 +140,9 @@ def tuning_memory(
     config: ModelConfig, parameters: int, micro_batch_seqs: int, method: str
 ) -> dict[str, int]:
     full = training_memory(config, micro_batch_seqs)
-    embeddings = min(parameters, (config.vocab_size + config.ctx_len) * config.d_model)
-    weights = 4 * parameters
-    if method == "qlora":
-        weights = 4 * embeddings + int(FOUR_BIT_BYTES * (parameters - embeddings))
+    embeddings = config.vocab_size * config.d_model
     return {
-        "weights": weights,
+        "weights": placement.weight_bytes(parameters, TUNING_BITS[method], embeddings),
         "added_weights": TRAINED_BYTES * lora_params(config),
         "activations": full["activations"],
         "attention": full["attention"],

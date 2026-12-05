@@ -122,7 +122,7 @@ export default function BucketDetailPage() {
           <p className="lede">
             {bucket.data.description ? `${bucket.data.description} ` : ''}
             {plural(stats.documents, 'document')}, {compactNumber(stats.chars)} characters, about{' '}
-            {compactNumber(stats.est_tokens)} tokens.
+            {compactNumber(stats.est_tokens)} word pieces.
           </p>
         </div>
         <div className="actions">

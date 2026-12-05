@@ -61,12 +61,7 @@ class BpbAccumulator:
 
 
 class ImportedModelAdapter:
-    """Interface for imported models (SP9.8).
-
-    If transformers and an imported model interface are present, loads the HuggingFace
-    causal LM and tokenizer. If SP9.8 is not yet implemented by teammates, raises
-    a clear error identifying the exact missing integration.
-    """
+    """Loads an imported model and its tokenizer with transformers, or says it is missing."""
 
     @classmethod
     def is_available(cls) -> bool:
@@ -83,8 +78,8 @@ class ImportedModelAdapter:
             raise ApiError(
                 501,
                 "imported_model_unavailable",
-                "Imported model evaluation depends on SP9.8 (transformers/imported model "
-                "interface), which is not yet installed in this environment.",
+                "Measuring an imported model needs the transformers package. Install the hub "
+                "extra first.",
             )
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -383,14 +378,24 @@ def execute_bpb_eval_job(job_id: uuid.UUID) -> None:
     accumulator = BpbAccumulator()
 
     try:
-        if model_source == "imported":
+        if payload.get("device") in ("auto", "cuda") and model_id is not None:
+            # a quick measure holds the model the way the cards allow, however big it is
+            from forge.measuring import load
+
+            loaded = load(model_id, checkpoint_id, payload["device"])
+            model = loaded.model
+            tokenizer = ImportedTokenizerAdapter(loaded.tokenizer)
+            given = int(payload.get("ctx_len", 512))
+            ctx_len = min(given, loaded.window) if model_source == "imported" else loaded.window
+            tokenizer_id_str = tokenizer.identity
+        elif model_source == "imported":
             imported_name = payload.get("imported_model_name") or stored_name
             if not ImportedModelAdapter.is_available():
                 raise ApiError(
                     501,
                     "imported_model_unavailable",
-                    "Imported model evaluation depends on SP9.8 (transformers/imported model "
-                    "interface), which is not yet available in this build.",
+                    "Measuring an imported model needs the transformers package. Install the "
+                    "hub extra first.",
                 )
             model, hf_tok = ImportedModelAdapter.load(imported_name)
             tokenizer = ImportedTokenizerAdapter(hf_tok)
@@ -403,12 +408,6 @@ def execute_bpb_eval_job(job_id: uuid.UUID) -> None:
                 ctx_len = model_record.ctx_len
                 tokenizer_id_str = tokenizer.identity
 
-        if payload.get("device") in ("auto", "cuda") and model is not None:
-            import torch
-
-            if torch.cuda.is_available():
-                heavy: Any = model
-                model = heavy.to("cuda")
         # None reads all of the text
         left = payload.get("sample_bytes")
 

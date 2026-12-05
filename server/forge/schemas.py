@@ -700,6 +700,10 @@ class BenchmarkInfo(BaseModel):
     parts: int
     quick: bool
     locked: bool
+    # what one question costs, in readings of it: one for each choice, more for a written answer
+    cost: float
+    # an exam of your own whose answers another model marks
+    judged: bool = False
 
 
 class BenchmarkRefusal(BaseModel):
@@ -727,6 +731,8 @@ class BenchmarkCreate(BaseModel):
     fewshot: int | None = Field(default=None, ge=0, le=25)
     chat: bool = False
     fetch_only: bool = False
+    # the model that marks exams with a marking guide
+    marker_id: uuid.UUID | None = None
 
 
 class BenchmarkScore(BaseModel):
@@ -740,6 +746,8 @@ class BenchmarkScore(BaseModel):
     questions: int | None = None
     # the most questions asked, when it was a quick look
     limit: int | None = None
+    # the run it came from, which holds its answers
+    job_id: uuid.UUID | None = None
     note: str | None = None
 
 
@@ -752,6 +760,48 @@ class BenchmarkResult(BaseModel):
     harness_version: str | None
     scores: list[BenchmarkScore]
     refused: list[BenchmarkRefusal]
+    # the newest run's benchmarks that gave no score, with the reason
+    failed: list[BenchmarkRefusal] = []
+    stopped: bool = False
+
+
+class BenchmarkFound(BaseModel):
+    task: str
+    # how the harness marks it; None for one made of parts
+    marking: str | None
+    runnable: bool
+
+
+class BenchmarkSearchOut(BaseModel):
+    # False until the harness's list has been made on this computer
+    ready: bool
+    results: list[BenchmarkFound]
+
+
+class BenchmarkAnswer(BaseModel):
+    part: str
+    id: int | str | None
+    question: str
+    choices: list[str] | None
+    picked: int | None
+    written: str | None
+    target: str
+    right: bool | None
+
+
+class BenchmarkAnswersOut(BaseModel):
+    total: int
+    right: int
+    rows: list[BenchmarkAnswer]
+
+
+class BenchmarkPairsOut(BaseModel):
+    both: int
+    only_first: int
+    only_second: int
+    neither: int
+    # the two models differ by more than luck on the questions they disagree on
+    clear: bool
 
 
 class PromptCompareCreate(BaseModel):
@@ -849,7 +899,7 @@ class PlanRequest(BaseModel):
     base_model_id: uuid.UUID | None = None
     # how to fine-tune; left out, the plan picks one
     method: Method | None = None
-    parameters: int | None = Field(default=None, ge=10_000, le=100_000_000_000)
+    parameters: int | None = Field(default=None, ge=10_000, le=10_000_000_000_000)
     hours: float | None = Field(default=None, gt=0, le=10_000)
     device: Device = "auto"
     n_layer: int | None = Field(default=None, ge=1, le=MAX_N_LAYER)
@@ -880,6 +930,8 @@ class PlanMemory(BaseModel):
     card_name: str | None
     sequences_per_pass: int
     fits: bool | None
+    # one model over all the cards, because no single card holds it
+    spread: bool = False
 
 
 class PlanTime(BaseModel):
@@ -926,6 +978,8 @@ class TrainCreate(BaseModel):
     # needed for a new model; a fine-tune keeps its base model's shape
     shape: ShapeIn | None = None
     method: Method = "full"
+    # word pieces LoRA or QLoRA reads at once; left out, the plan's choice
+    window: int | None = Field(default=None, ge=MIN_CTX, le=MAX_CTX)
     dropout: float = Field(default=0.0, ge=0.0, le=MAX_DROPOUT)
     settings: TrainSettings = Field(default_factory=TrainSettings)
     seed: int = Field(default=0, ge=0, le=2**31 - 1)

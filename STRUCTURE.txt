@@ -22,8 +22,8 @@ server/
 server/forge/train/
     The GPT model, its shape limits (presets.py), the planner that sizes a
     model (plan.py), the training loop (trainer.py, loop.py,
-    settings.py), the speed test (speed.py) and the Hugging Face export
-    (export.py).
+    settings.py), LoRA and QLoRA (lora.py), the speed test (speed.py) and
+    the Hugging Face export (export.py).
 
 server/forge/
     Besides the API routers: cli.py is the forge command for training from a
@@ -32,6 +32,7 @@ server/forge/
     loads any model for those two.
     plan_api.py plans and starts a training run in one call, chat_api.py
     streams chat answers, chatformat.py lays out conversations.
+    placement.py decides how a model is held on the graphics cards.
 
 server/alembic/
     Database migrations.

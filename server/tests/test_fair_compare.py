@@ -41,7 +41,10 @@ def test_a_fine_tune_is_compared_fairly_with_its_base(client, db):
     quick = {"sample_bytes": 1000, "device": "cpu"}
     first = measure(client, run["model_id"], tuned["text_id"], **quick)
     assert 0 < first["scored_bytes"] <= 1000 and first["settings"]["sample_bytes"] == 1000
-    measure(client, base.id, tuned["text_id"], **quick)
+    slow = measure(client, base.id, tuned["text_id"], **quick)
+    # on the card it is the same measure, held the way the card allows
+    fast = measure(client, base.id, tuned["text_id"], sample_bytes=1000, device="auto")
+    assert fast["bpb"] == pytest.approx(slow["bpb"], rel=1e-3)
     measure(client, base.id, plain["text_id"])
     both = compared(client, run["model_id"], base.id)
     assert both["bits_same_text"] is True

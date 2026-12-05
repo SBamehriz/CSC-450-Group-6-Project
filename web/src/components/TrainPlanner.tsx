@@ -214,7 +214,7 @@ function Summary({ plan, bucket }: { plan: Plan; bucket: Bucket | null }) {
           </dd>
           <dd className="hint">
             {memory.cards
-              ? `On ${memory.card_name ?? 'the graphics card'}, ${plural(memory.sequences_per_pass, 'sequence')} per pass.`
+              ? `${memory.spread ? 'Split over' : 'On'} ${memory.card_name ?? 'the graphics card'}, ${plural(memory.sequences_per_pass, 'sequence')} per pass.${memory.spread ? ' The cards work one after another: more room, not more speed.' : ''}`
               : 'No graphics card was found, so it would train on the processor, slowly.'}
           </dd>
         </div>
@@ -233,7 +233,7 @@ function Summary({ plan, bucket }: { plan: Plan; bucket: Bucket | null }) {
         </div>
         {bucket ? (
           <div>
-            <dt>Text in {bucket.name}</dt>
+            <dt>Training text in {bucket.name}</dt>
             <dd>
               {data.tokens !== null
                 ? `${data.exact ? '' : 'About '}${compactNumber(data.tokens)} word pieces`
@@ -314,6 +314,8 @@ export default function TrainPlanner() {
   const [name, setName] = useState<string | null>(null);
   // null until you pick one, then forge's suggestion is used
   const [method, setMethod] = useState<Method | null>(null);
+  // word pieces LoRA or QLoRA reads at once; null until you set it
+  const [reads, setReads] = useState<number | null>(null);
 
   const allModels = models.data?.items ?? [];
   // models made here and imported ones; a LoRA model is tuned from its own base
@@ -330,6 +332,7 @@ export default function TrainPlanner() {
     device: 'auto',
   };
   if (base && method) request.method = method;
+  if (base && reads) request.ctx_len = reads;
   if (!base && by === 'size' && parameters) request.parameters = parameters;
   if (!base && by === 'time' && hours) request.hours = hours;
   for (const [key, value] of Object.entries(mine))
@@ -360,6 +363,7 @@ export default function TrainPlanner() {
         base_model_id: base?.id ?? null,
         shape: base ? null : ready.shape,
         method: base ? ready.method : 'full',
+        window: base && ready.method !== 'full' ? ready.shape.ctx_len : null,
         dropout: ready.dropout,
         settings: ready.settings,
         seed: 0,
@@ -445,6 +449,7 @@ export default function TrainPlanner() {
                 onChange={(event) => {
                   setFrom(event.target.value);
                   setMethod(null);
+                  setReads(null);
                 }}
               >
                 {bases.map((m) => (
@@ -469,7 +474,7 @@ export default function TrainPlanner() {
               >
                 {collections.map((b) => (
                   <option key={b.id} value={b.id}>
-                    {b.name} ({b.kind}, {compactNumber(b.stats.est_tokens)} word pieces)
+                    {b.name} ({b.kind}, about {compactNumber(b.stats.est_tokens)} word pieces)
                   </option>
                 ))}
               </select>
@@ -554,7 +559,18 @@ export default function TrainPlanner() {
                 <div className="dataset-form">{fields(SHAPE, plan.data)}</div>
               )}
               <h3 className="planner-group">Training</h3>
-              <div className="dataset-form">{fields(TRAINING, plan.data)}</div>
+              <div className="dataset-form">
+                {fields(TRAINING, plan.data)}
+                {base && plan.data.method !== 'full' ? (
+                  <AmountField
+                    label="Reading window"
+                    value={reads ?? plan.data.shape.ctx_len}
+                    hint={plan.data.why.ctx_len}
+                    onChange={(value) => setReads(value === null ? null : Math.round(value))}
+                    onUndo={reads !== null ? () => setReads(null) : undefined}
+                  />
+                ) : null}
+              </div>
               <details className="disclosure">
                 <summary>Advanced settings</summary>
                 <div className="dataset-form">

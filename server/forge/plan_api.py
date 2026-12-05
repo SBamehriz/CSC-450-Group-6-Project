@@ -60,13 +60,16 @@ def start_training(session: Session, payload: TrainCreate) -> Run:
         base, start, vocabulary = _base(session, payload)
         imported = base.source == "hub"
         how = "" if method == "full" else f" with {planner.WAYS[method]}"
+        window = planner.IMPORTED_WINDOW if imported else base.ctx_len
+        if method != "full" and payload.window:
+            window = payload.window
         model = Model(
             name=name,
             description=f"Fine-tuned from {base.name} on {bucket.name}{how}.",
             n_layer=base.n_layer,
             d_model=base.d_model,
             n_head=base.n_head,
-            ctx_len=min(base.ctx_len, planner.IMPORTED_WINDOW) if imported else base.ctx_len,
+            ctx_len=min(base.ctx_len, window),
             vocab_size=base.vocab_size,
             dropout=payload.dropout,
             param_count=base.param_count,

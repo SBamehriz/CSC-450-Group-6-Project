@@ -113,8 +113,8 @@ export default function ModelsPage() {
             heads.
           </p>
           <p>
-            <strong>Vocabulary</strong>: Made from the text a model trains on. Token count directly
-            sizes the embedding table and prediction head.
+            <strong>Vocabulary</strong>: Made from the text a model trains on. Its number of word
+            pieces sizes the embedding table and prediction head.
           </p>
           <p>
             <strong>Memory figures are estimates</strong>: Calculated using ~16 bytes/parameter
@@ -141,7 +141,7 @@ export default function ModelsPage() {
                 style={{ maxWidth: 220 }}
               />
               <ConfirmButton
-                label="Delete All Models"
+                label="Delete all models"
                 confirmLabel="Delete all saved models?"
                 onConfirm={() => deleteAllModels.mutate()}
                 disabled={deleteAllModels.isPending || models.isPending}
@@ -192,7 +192,9 @@ export default function ModelsPage() {
                       ? 'Its own'
                       : typeof m.config?.dataset_name === 'string'
                         ? m.config.dataset_name
-                        : 'Default vocab';
+                        : `${m.vocab_size.toLocaleString()} word pieces`;
+                    // the description of a fine-tune already says what it came from
+                    const told = m.description?.startsWith('Fine-tuned from');
                     return (
                       <tr key={m.id} className={m.parent_id ? 'child-row' : undefined}>
                         <td>
@@ -201,7 +203,7 @@ export default function ModelsPage() {
                           <Chip tone={m.ready ? 'ok' : 'idle'}>
                             {m.ready ? 'Ready' : 'Not trained yet'}
                           </Chip>
-                          {m.parent_id ? (
+                          {m.parent_id && !told ? (
                             <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.85em' }}>
                               Fine-tuned from {m.parent_name ?? 'another model'}
                               {lora(m) ? ` with ${lora(m)}. It needs that model to work.` : ''}
@@ -210,6 +212,7 @@ export default function ModelsPage() {
                           {m.description ? (
                             <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.85em' }}>
                               {m.description}
+                              {told && lora(m) ? ' It needs that model to work.' : ''}
                             </p>
                           ) : null}
                           {hub ? (

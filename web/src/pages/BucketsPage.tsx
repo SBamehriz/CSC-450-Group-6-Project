@@ -68,7 +68,7 @@ export default function BucketsPage() {
               )}
             </span>
             <span>
-              About {compactNumber(all.reduce((sum, b) => sum + b.stats.est_tokens, 0))} tokens
+              About {compactNumber(all.reduce((sum, b) => sum + b.stats.est_tokens, 0))} word pieces
             </span>
           </div>
           <div className="collection-toolbar">

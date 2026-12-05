@@ -37,6 +37,11 @@ export type HubImportRequest = components['schemas']['HubImportRequest'];
 export type BenchmarkPlan = components['schemas']['BenchmarkPlanOut'];
 export type BenchmarkCreate = components['schemas']['BenchmarkCreate'];
 export type BenchmarkResult = components['schemas']['BenchmarkResult'];
+export type BenchmarkScore = components['schemas']['BenchmarkScore'];
+export type BenchmarkSearch = components['schemas']['BenchmarkSearchOut'];
+export type BenchmarkAnswers = components['schemas']['BenchmarkAnswersOut'];
+export type BenchmarkPairs = components['schemas']['BenchmarkPairsOut'];
+export type Exam = components['schemas']['ExamOut'];
 export type PromptCompareCreate = components['schemas']['PromptCompareCreate'];
 export type PromptRun = components['schemas']['PromptCompareResult'];
 export type CompareModel = components['schemas']['CompareModel'];
@@ -50,7 +55,7 @@ export type ChatRequest = Pick<components['schemas']['ChatRequest'], 'model_id' 
   Partial<components['schemas']['ChatRequest']>;
 export type ChatEvent =
   | { text: string }
-  | { done: true; tokens: number; seconds: number; stopped: 'end' | 'length' }
+  | { done: true; tokens: number; seconds: number; stopped: 'end' | 'length'; placed?: string }
   | { error: string };
 
 export const DOCUMENT_PAGE = 50;
@@ -220,6 +225,37 @@ export const api = {
     request<BenchmarkPlan>(`/benchmarks/plan?model_id=${encodeURIComponent(modelId)}`),
   startBenchmark: (payload: BenchmarkCreate) =>
     request<Job>('/benchmarks', { method: 'POST', body: JSON.stringify(payload) }),
+  searchBenchmarks: (q: string) =>
+    request<BenchmarkSearch>(`/benchmarks/search?q=${encodeURIComponent(q)}`),
+  indexBenchmarks: () => request<Job>('/benchmarks/index', { method: 'POST' }),
+  benchmarkAnswers: (params: {
+    jobId: string;
+    task: string;
+    show: 'wrong' | 'right' | 'all';
+    offset?: number;
+    limit?: number;
+  }) => {
+    const query = new URLSearchParams({
+      job_id: params.jobId,
+      task: params.task,
+      show: params.show,
+      offset: String(params.offset ?? 0),
+      limit: String(params.limit ?? 20),
+    });
+    return request<BenchmarkAnswers>(`/benchmarks/answers?${query}`);
+  },
+  benchmarkPairs: (task: string, first: string, second: string) =>
+    request<BenchmarkPairs>(`/benchmarks/pairs?${new URLSearchParams({ task, first, second })}`),
+  benchmarkExportUrl: (modelId: string) =>
+    `${API_PREFIX}/benchmarks/export?model_id=${encodeURIComponent(modelId)}`,
+  addExam: (name: string, file: File) => {
+    const form = new FormData();
+    form.append('name', name);
+    form.append('file', file);
+    return request<Exam>('/exams', { method: 'POST', body: form });
+  },
+  deleteExam: (task: string) =>
+    request<void>(`/exams/${encodeURIComponent(task)}`, { method: 'DELETE' }),
   comparePrompts: (payload: PromptCompareCreate) =>
     request<Job>('/prompt-comparisons', { method: 'POST', body: JSON.stringify(payload) }),
   compare: (modelIds: string[]) =>

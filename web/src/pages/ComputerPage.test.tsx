@@ -136,7 +136,7 @@ it('deletes saved browser chats only after confirmation', async () => {
   try {
     open(<ComputerPage />);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete All Chats' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete all chats' }));
 
     const confirm = screen.getByRole('button', {
       name: 'Confirm deletion',
@@ -159,4 +159,36 @@ it('deletes saved browser chats only after confirmation', async () => {
     window.localStorage.removeItem('forge.chat.v1');
     window.localStorage.removeItem('forge.other.setting');
   }
+});
+
+it('deletes every collection after you type Delete, and says which stayed', async () => {
+  vi.spyOn(api, 'listBuckets').mockResolvedValue({
+    items: [
+      { id: 'a', name: 'Letters' },
+      { id: 'b', name: 'Talks' },
+    ],
+    total: 2,
+  } as never);
+  vi.spyOn(api, 'bucketDeletionSummary').mockImplementation(
+    async (id) => ({ scope_token: `token-${id}` }) as never,
+  );
+  const remove = vi
+    .spyOn(api, 'deleteBucket')
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new Error('It is busy.'));
+  open(<ComputerPage />);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Delete all data' }));
+  const confirm = screen.getByRole('button', { name: 'Delete every collection' });
+  expect((confirm as HTMLButtonElement).disabled).toBe(true);
+  expect(remove).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByRole('textbox', { name: 'Type Delete to delete all data' }), {
+    target: { value: 'Delete' },
+  });
+  fireEvent.click(confirm);
+
+  expect(await screen.findByText('1 collection deleted.')).toBeTruthy();
+  expect(screen.getByText('Still here: Talks: It is busy.')).toBeTruthy();
+  expect(remove).toHaveBeenCalledWith('a', { confirm: true, scopeToken: 'token-a' });
+  expect(remove).toHaveBeenCalledWith('b', { confirm: true, scopeToken: 'token-b' });
 });

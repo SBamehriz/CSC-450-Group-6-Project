@@ -9,15 +9,14 @@ from typing import Any, cast
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from forge import placement
 from forge.chatformat import CHAT_TEMPLATE, END, SPECIAL_TOKENS, laid_out
 from forge.config import get_settings
 from forge.db import get_engine
 from forge.jobs import JobFailed
 from forge.models import Checkpoint, DatasetBuild, Model, Run, Tokenizer
+from forge.placement import Place
 from forge.train.presets import tuned_with
-
-# running a model takes its weights plus room for the numbers in between
-RUN_OVERHEAD = 1.3
 
 
 @dataclass
@@ -35,8 +34,10 @@ class Loaded:
     window: int = 2048
     # ids that end an answer
     ends: tuple[int, ...] = ()
-    # its weights take two bytes each on the card, not four
+    # its weights take fewer than four bytes each
     half: bool = False
+    # how it is held on the cards, in plain words
+    placed: str = ""
 
 
 class TooLong(JobFailed):
@@ -65,13 +66,9 @@ def _device(asked: str) -> str:
     return "cuda" if torch.cuda.is_available() else "cpu"
 
 
-def card_room() -> int | None:
-    """Free bytes on the graphics card, or None without one."""
-    import torch
-
-    if not torch.cuda.is_available():
-        return None
-    return int(torch.cuda.mem_get_info()[0])
+def card_room() -> list[int]:
+    """Free bytes on each graphics card, none without one."""
+    return placement.card_room()
 
 
 def chat_marks(path: Path) -> bool:
@@ -114,50 +111,127 @@ def half_type():
     return torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
 
 
-def weights(
-    row: Model, checkpoint: Checkpoint | None, four_bit: bool = False, compute=None, dtype=None
-):
-    """A model's own weights as a transformers model. Four bits each for QLoRA."""
+def _how(place: Place | None, compute=None) -> dict:
+    """What transformers is told, to read a model the way it was placed."""
     import torch
+
+    if place is None:
+        return {"dtype": torch.float32}
+    how: dict = {}
+    if place.bits >= 16:
+        how["dtype"] = torch.float32 if place.bits == 32 else half_type()
+    else:
+        from transformers import BitsAndBytesConfig
+
+        try:
+            if place.bits == 4:
+                how["quantization_config"] = BitsAndBytesConfig(
+                    load_in_4bit=True,
+                    bnb_4bit_quant_type="nf4",
+                    bnb_4bit_compute_dtype=compute or torch.float32,
+                )
+            else:
+                how["quantization_config"] = BitsAndBytesConfig(load_in_8bit=True)
+        except ImportError as problem:
+            raise JobFailed(
+                "QLoRA needs the bitsandbytes package. Install the lora extra first."
+            ) from problem
+        how["device_map"] = {"": place.cards[0]}
+    if place.spread:
+        how["device_map"] = "auto"
+        how["max_memory"] = _limits(place)
+    return how
+
+
+def _limits(place: Place) -> dict:
+    limits: dict = dict(zip(place.cards, place.limits, strict=True))
+    if place.memory:
+        limits["cpu"] = place.memory
+    return limits
+
+
+def settled(model, place: Place | None, compute=None):
+    """A model held whole in main memory, moved to where it was placed."""
+    if place is None:
+        return model
+    if place.bits < 16:
+        from transformers import AutoModelForCausalLM
+
+        # packed weights are made while a folder is read
+        with tempfile.TemporaryDirectory(
+            dir=get_settings().data_dir, ignore_cleanup_errors=True
+        ) as spot:
+            model.save_pretrained(spot, safe_serialization=True)
+            del model
+            return _linked(
+                AutoModelForCausalLM.from_pretrained(spot, **_how(place, compute)), place
+            )
+    if place.bits == 16:
+        model.to(dtype=half_type())
+    if not place.spread:
+        return model.to(place.device)
+    from accelerate import dispatch_model, infer_auto_device_map
+
+    spots = infer_auto_device_map(
+        model, max_memory=_limits(place), no_split_module_classes=model._no_split_modules
+    )
+    return _linked(dispatch_model(model, device_map=spots), place)
+
+
+def _linked(model, place: Place):
+    # cards that can't copy to each other pass their numbers through main memory
+    if len(place.cards) > 1 and not placement.links_ok(place.cards):
+        placement.through_memory(model)
+    return model
+
+
+def weights(row: Model, checkpoint: Checkpoint | None, place: Place | None = None, compute=None):
+    """A model's own weights as a transformers model, held the way it was placed.
+
+    With no place it stays whole in main memory, four bytes a weight.
+    """
     from transformers import AutoModelForCausalLM
 
     from forge.train.export import gpt2_model
     from forge.train.trainer import load_checkpoint
 
-    # an imported model read straight into two bytes never needs room for four
-    how: dict = {"dtype": dtype or torch.float32}
-    if four_bit:
-        from transformers import BitsAndBytesConfig
-
-        try:
-            small = BitsAndBytesConfig(
-                load_in_4bit=True,
-                bnb_4bit_quant_type="nf4",
-                bnb_4bit_compute_dtype=compute or torch.float32,
-            )
-        except ImportError as problem:
-            raise JobFailed(
-                "QLoRA needs the bitsandbytes package. Install the lora extra first."
-            ) from problem
-        how = {"quantization_config": small, "device_map": {"": 0}}
-    if row.source == "hub":
-        if not row.artifact_uri:
-            raise JobFailed(f"{row.name} has no files on this computer. Import it again.")
-        return AutoModelForCausalLM.from_pretrained(
-            get_settings().data_dir / row.artifact_uri, **how
-        )
-    assert checkpoint is not None
-    state = load_checkpoint(checkpoint)
-    model = gpt2_model(state["model"], state["config"])
-    if not four_bit:
+    if row.source != "hub":
+        assert checkpoint is not None
+        state = load_checkpoint(checkpoint)
+        return settled(gpt2_model(state["model"], state["config"]), place, compute)
+    if not row.artifact_uri:
+        raise JobFailed(f"{row.name} has no files on this computer. Import it again.")
+    # read straight into its place, so it never needs room for four bytes a weight
+    model: Any = AutoModelForCausalLM.from_pretrained(
+        get_settings().data_dir / row.artifact_uri, **_how(place, compute)
+    )
+    if place is None:
         return model
-    # four-bit weights are made while a folder is read
-    with tempfile.TemporaryDirectory(
-        dir=get_settings().data_dir, ignore_cleanup_errors=True
-    ) as spot:
-        model.save_pretrained(spot, safe_serialization=True)
-        del model
-        return AutoModelForCausalLM.from_pretrained(spot, **how)
+    return _linked(model, place) if place.spread or place.bits < 16 else model.to(place.device)
+
+
+def stored_bits(row: Model) -> int:
+    # an imported model says in its own settings how its weights are kept
+    told = row.config.get("hf_config") or {}
+    kind = str(told.get("dtype") or told.get("torch_dtype") or "")
+    return 16 if row.source == "hub" and kind in ("bfloat16", "float16") else 32
+
+
+def placed(row: Model, device: str, half: bool = False) -> Place | None:
+    """Where a model goes for chat and measuring. None keeps it in main memory."""
+    room = card_room() if device != "cpu" else None
+    if not room:
+        return None
+    most = 16 if half else stored_bits(row)
+    packs = placement.can_pack()
+    ladder = tuple(bits for bits in placement.BITS if bits <= most and (bits >= 16 or packs))
+    return placement.place(
+        row.param_count,
+        room,
+        ladder,
+        embeddings=row.vocab_size * row.d_model,
+        memory=placement.memory_room(),
+    )
 
 
 def load(
@@ -175,7 +249,6 @@ def load(
         ) from problem
 
     device = _device(asked)
-    small = half_type() if half and device == "cuda" else None
     with Session(get_engine()) as session:
         row = session.get(Model, model_id)
         if row is None:
@@ -191,8 +264,19 @@ def load(
                 raise JobFailed(f"{name} has not been trained yet, so there is nothing to measure.")
         # a LoRA model reads with the model it was made from
         source, start = lora.base(session, adapter, name) if adapter else (row, mine)
-        # added weights are folded in at full size first
-        model = weights(source, start, dtype=None if adapter else small)
+        spot = placed(source, device, half)
+        model: Any
+        if adapter and mine:
+            added = load_checkpoint(mine)["model"]
+            free = placement.memory_room()
+            if spot is None or spot.bits == 32 or not free or free > source.param_count * 5:
+                # folded in at full size in main memory, which is exact, then placed
+                model = settled(lora.merged(weights(source, start), adapter, added), spot)
+            else:
+                # too big to hold at full size: the added weights stay beside the model
+                model = lora.attached(weights(source, start, spot), adapter, added)
+        else:
+            model = weights(source, start, spot)
         if start is None:
             folder = get_settings().data_dir / (source.artifact_uri or "")
             tokenizer = AutoTokenizer.from_pretrained(folder)
@@ -206,15 +290,10 @@ def load(
             tokenizer = forge_tokenizer(
                 get_settings().data_dir / vocabulary.artifact_uri, model.config.n_positions
             )
-        if adapter and mine:
-            model = lora.merged(model, adapter, load_checkpoint(mine)["model"])
         chosen = mine.id if mine else None
     model, tokenizer = cast(Any, model), cast(Any, tokenizer)
     if getattr(tokenizer, "pad_token", None) is None:
         tokenizer.pad_token = tokenizer.eos_token
-    model.to(device)
-    if small is not None:
-        model.to(dtype=small)
     model.eval()
     config = model.config
     window = (
@@ -230,11 +309,13 @@ def load(
         name,
         parameters,
         chosen,
-        device,
+        spot.device if spot else "cpu",
         chat,
         window,
         ends,
-        bool(small),
+        bool(spot and spot.bits < 32),
+        # worth saying only when it is not simply on one card
+        spot.said if spot and (spot.spread or spot.bits < 16) else "",
     )
 
 

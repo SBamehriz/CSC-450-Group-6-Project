@@ -320,7 +320,7 @@ def execute_snapshot_job(job_id: uuid.UUID) -> None:
         bucket = session.get(Bucket, bucket_id)
         if dataset is None or bucket is None:
             job.status = "failed"
-            job.error = "The dataset or bucket no longer exists."
+            job.error = "The dataset or collection no longer exists."
             job.completed_at = datetime.now(UTC)
             session.commit()
             return

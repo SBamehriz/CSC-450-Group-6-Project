@@ -419,7 +419,7 @@ def test_progress_samples_survive_polling_but_not_phase_or_attempt_changes(clien
     db.commit()
     job_id = job.id
 
-    def sample(count, total=200, phase="scan", unit="rows"):
+    def sample(count, total=200, phase="scan", unit: str | None = "rows"):
         jobs.report(job_id, count, total, phase, phase=phase, unit=unit, processed=count)
 
     def progress():

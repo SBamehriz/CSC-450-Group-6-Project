@@ -1,7 +1,5 @@
 # Forge: Tiny-LM Data Lab
 
-### CSC 450 Group 6 Project
-
 Forge reads uploaded files, cleans their text, and organizes documents into collections. The app uses React, TypeScript, FastAPI, and SQLite. It also trains, fine-tunes and compares small language models with PyTorch.
 
 ---
@@ -49,7 +47,7 @@ uv sync --project server --extra lora
 uv sync --project server --extra bench
 ```
 
-Choose the extras you need. Combine flags to keep multiple extras installed, because each `uv sync` removes the extras it was not given. For everything on this page: `uv sync --project server --extra prepare --extra train --extra hub --extra bench`. OCR models may download on first use.
+Choose the extras you need. Combine flags to keep multiple extras installed, because each `uv sync` removes the extras it was not given. For everything on this page: `uv sync --project server --extra prepare --extra train --extra hub --extra lora --extra bench`. OCR models may download on first use.
 
 - `train`: PyTorch, for training, speed tests and save points.
 - `hub`: importing open models from Hugging Face, exporting to its format, and asking two models the same prompts.
@@ -88,19 +86,13 @@ npm test
 npm run build
 ```
 
-## Team
-
-- Salim Bamehriz: frontend and app integration.
-- Sampath Peddagolla: converter and database work.
-- Sackey Ishmael: Python backend and API work.
-
 ## License
 
-Developed for CSC 450. All rights reserved by Group 6.
+Free to use, study, change and share for any non-commercial purpose under the [PolyForm Noncommercial License 1.0.0](LICENSE). Selling it or using it to make money is not allowed.
 
 ## Prepare data
 
-Starting a training run now does this by itself: it makes a snapshot, a vocabulary and a training set when they are missing. The vocabulary learns from training documents only. The training set holds train.bin, validation.bin, and manifest.json. Tokens use unsigned 16-bit integers in little-endian order. Token 0 marks the end of each document.
+Starting a training run now does this by itself: it makes a snapshot, a vocabulary and a training set when they are missing. The vocabulary learns from training documents only. The training set holds train.bin, validation.bin, and manifest.json. Tokens use unsigned 16-bit integers in little-endian order, or 32-bit ones for an imported model with a bigger vocabulary. Token 0 marks the end of each document.
 
 This step uses the saved snapshot, even if its source files have changed or been deleted. The actual vocabulary can be smaller than requested. Install the prepare extra to use it.
 
@@ -114,7 +106,7 @@ The training and validation counts and seed now describe real saved files. The s
 - **Download.** Each save point downloads as a zip with the weights, the model's shape and its vocabulary, after its saved checksum is checked. Export for Hugging Face writes a GPT-2 folder that transformers loads with the same logits.
 - **Settings.** Shows each card's total and free memory and runs a short speed test (under two minutes). The Train page uses it to estimate hours and memory for a size and a training length. Hours come from a speed test of that size, or one of another size scaled by the work per word piece, and the page says which. With no speed test it says so instead of guessing.
 - **Import.** A model from Hugging Face is checked before anything downloads: safetensors only, a config and tokenizer present, the commit pinned, the licence recorded, room on the disk, and whether it fits the card. Each weight file is checked against the hub's sha256.
-- **Compare.** Two models side by side: their size, vocabulary, training and loss, benchmark scores with a 95% interval and the chance level, and the same prompts answered with the same settings and seed. There are 45 benchmarks in sets (Quick look, Tiny models, Common sense, Reading and logic, Knowledge, Medicine and law, Other languages, Safety): pick a set or single ones, and a later run keeps the scores of earlier ones. Most need 100 million parameters and the knowledge and medicine ones about 1 billion; below that they are refused with the reason, because the score would be chance-level noise. BLiMP and WikiText run at any size. A run can show solved examples first, lay the questions out as a chat, or only get the questions so a later run needs no internet. On a graphics card the model is held in half precision, so a model twice the size fits. Bits per byte comes from Measure bits per byte on a run page, or from the Evaluation page, and shows "not measured yet" until it is measured. The same prompts can be typed in or taken from a saved prompt set.
+- **Compare.** Two models side by side: their size, vocabulary, training and loss, benchmark scores with a 95% interval and the chance level, and the same prompts answered with the same settings and seed. There are 56 benchmarks in sets (Quick look, Tiny models, Common sense, Reading and logic, Knowledge, Maths, Medicine and law, Following instructions, Other languages, Safety): pick a set or single ones, and a later run keeps the scores of earlier ones. Most need 100 million parameters and the knowledge and medicine ones about 1 billion; below that they are refused with the reason, because the score would be chance-level noise. BLiMP and WikiText run at any size. Ten of them have the model write its answer (GSM8K, TriviaQA, IFEval and others). You can add an exam of your own from a .jsonl file (choices, an answer the reply must hold, or a marking guide that another model of about 1 billion parameters or more marks against), and run any other task of the harness by name; those are marked "Not checked by Forge". A run answers one benchmark at a time, so Stop keeps the scores so far and one that breaks does not lose the rest. Each answer is kept: see the wrong ones, compare two models question by question, and download the scores as CSV. Benchmarks that run code a model wrote are refused. A run can show solved examples first, lay the questions out as a chat, or only get the questions so a later run needs no internet. On a graphics card the model is held in half precision, so a model twice the size fits. Bits per byte comes from Measure bits per byte on a run page, or from the Evaluation page, and shows "not measured yet" until it is measured. The same prompts can be typed in or taken from a saved prompt set.
 
 Benchmarks were run on a real graphics card against the real Hugging Face hub (lm-eval 0.4.13, SmolLM2-135M on a 4 GB card). Not checked yet: training, speed tests and import on a real graphics card, and import against the real Hugging Face hub. The tests use a stand-in for the card's driver tool and for the hub.
 
@@ -130,11 +122,15 @@ uv run --project server --no-sync forge budget --params 135M --sequences 8 --hou
 uv run --project server --no-sync forge train --name main --data "my text" --params 135M
 uv run --project server --no-sync forge train --name main     # the same command resumes it
 uv run --project server --no-sync forge sweep --model "tiny" --set "main set" --steps 300 --lr 3e-4,6e-4,1e-3 --batch 8,16
+uv run --project server --no-sync forge bench --model "tiny"              # the quick look
+uv run --project server --no-sync forge bench --model "tiny" --set "Maths" --limit 100
 ```
 
 - `budget` turns the hours you have into word pieces: the measured speed times the hours, keeping a tenth for validation checks and save points. It prints the arithmetic and how many word pieces per parameter that is.
 - `train` makes the run the first time and resumes it from its last save point after that, so one run can span several time-limited jobs. `--stop-after 3.5` saves and stops after 3.5 hours, before a job limit ends it; Ctrl+C or the queue's stop signal also saves first.
 - `sweep` makes short runs that differ only in learning rate and batch size, trains them one after another and prints them ranked by validation loss.
+- `bench` runs benchmarks on a model and prints the scores; `--list` shows them all, `--get-only` downloads the questions for a later run with no internet, and Ctrl+C stops after the one being answered and keeps the scores so far.
+- Other tools can ask a Forge model through the standard chat API at `http://127.0.0.1:8000/v1` (`/v1/models`, `/v1/chat/completions`, `/v1/completions`), which is how a benchmark with its own runner is pointed at Forge. On a shared server the access token is the API key.
 - To move work to another computer, copy the whole `forge-data` folder there and back.
 
 ## Large amounts of text

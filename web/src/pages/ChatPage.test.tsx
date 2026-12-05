@@ -268,3 +268,25 @@ it('holds back Send while a setting is out of range', async () => {
   expect(stream).not.toHaveBeenCalled();
   expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true);
 });
+
+it('lists past chats beside the conversation, and hides the list when asked', async () => {
+  ready();
+  answering({ tuned: [{ text: 'Hello' }, done()] });
+  open(<ChatPage />, '/chat');
+  const list = await screen.findByRole('complementary', { name: 'Chats' });
+  expect(within(list).getByText('No saved conversations yet.')).toBeTruthy();
+
+  say('Hi');
+  const row = await within(list).findByRole('button', { name: 'Hi' });
+  expect(row.getAttribute('aria-current')).toBe('true');
+  expect(within(list).queryByRole('button', { name: 'Download' })).toBeNull();
+  fireEvent.click(within(list).getByRole('button', { name: 'More for Hi' }));
+  expect(within(list).getByRole('button', { name: 'Save to server' })).toBeTruthy();
+  expect(within(list).getByRole('button', { name: 'Download' })).toBeTruthy();
+  expect(within(list).getByRole('button', { name: 'Delete Hi' })).toBeTruthy();
+
+  fireEvent.click(within(list).getByRole('button', { name: 'Hide' }));
+  expect(screen.queryByRole('complementary', { name: 'Chats' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Show chats' }));
+  expect(screen.getByRole('complementary', { name: 'Chats' })).toBeTruthy();
+});

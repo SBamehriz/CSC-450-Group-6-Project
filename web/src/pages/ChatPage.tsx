@@ -27,6 +27,16 @@ import {
 } from './chat-state';
 
 const WANDER = 'This model has not learned to chat. Its answers may wander.';
+const LIST_KEY = 'forge.chat.list.v1';
+
+// the chat list is open unless you hid it
+function listShown() {
+  try {
+    return window.localStorage.getItem(LIST_KEY) !== 'off';
+  } catch {
+    return true;
+  }
+}
 
 function Intro() {
   return (
@@ -161,6 +171,17 @@ function Conversation({ models }: { models: Model[] }) {
     saveHistory(history);
   }, [history]);
   const [draft, setDraft] = useState('');
+  const [listOpen, setListOpen] = useState(listShown);
+  // the chat whose Save, Download and Delete are showing
+  const [more, setMore] = useState<string | null>(null);
+  const showList = (on: boolean) => {
+    setListOpen(on);
+    try {
+      window.localStorage.setItem(LIST_KEY, on ? 'on' : 'off');
+    } catch {
+      // private window
+    }
+  };
   const controllers = useRef(new Set<AbortController>());
   const box = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLDivElement>(null);
@@ -421,245 +442,290 @@ function Conversation({ models }: { models: Model[] }) {
   return (
     <>
       <Intro />
-      <Card>
-        <CardHead title="Chat history" />
-        <div className="card-body stack">
-          {history.conversations.length === 0 ? (
-            <p className="muted">No saved conversations yet.</p>
-          ) : (
-            history.conversations.map((saved) => (
-              <div key={saved.id} className="actions">
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={writing}
-                  onClick={() => openChat(saved)}
-                >
-                  {saved.title}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={writing}
-                  onClick={() => void saveChatToServer(saved)}
-                >
-                  Save to server
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={writing}
-                  onClick={() => downloadChat(saved)}
-                >
-                  Download
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={writing}
-                  aria-label={`Delete ${saved.title}`}
-                  onClick={() => deleteChat(saved.id)}
-                >
-                  Delete
-                </button>
-              </div>
-            ))
-          )}
-        </div>
-      </Card>
-
-      <Card>
-        <CardHead
-          title={chat.side ? 'Models' : 'Model'}
-          end={
-            <>
-              <label className="help-toggle">
-                <input
-                  type="checkbox"
-                  role="switch"
-                  checked={chat.side}
-                  disabled={writing}
-                  onChange={(event) =>
-                    dispatch({
-                      type: 'side',
-                      on: event.target.checked,
-                      second: event.target.checked ? (parent ?? second).id : undefined,
-                    })
-                  }
-                />
-                Side by side
-              </label>
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={!chat.exchanges.length}
-                onClick={newChat}
-              >
-                New chat
+      <div className={`chat-layout${listOpen ? '' : ' chat-list-off'}`}>
+        {listOpen ? (
+          <aside className="card chat-list" aria-label="Chats">
+            <div className="chat-list-head">
+              <h2 className="h2">Chats</h2>
+              <button type="button" className="btn btn-sm" onClick={() => showList(false)}>
+                Hide
               </button>
-            </>
-          }
-        />
-        <div className="card-body dataset-form">
-          {columns.map((model, column) => {
-            const label = chat.side ? (column ? 'Second model' : 'First model') : 'Who answers';
-            return (
-              <label key={column} className="field">
-                <span className="label">{label}</span>
-                <select
-                  className="input"
-                  aria-label={label}
-                  value={model.id}
-                  disabled={writing}
-                  onChange={(event) => dispatch({ type: 'model', column, id: event.target.value })}
-                >
-                  {models.map((one) => (
-                    <option key={one.id} value={one.id}>
-                      {optionLabel(one)}
-                    </option>
-                  ))}
-                </select>
-                {model.chat ? null : <span className="hint">{WANDER}</span>}
-              </label>
-            );
-          })}
-        </div>
-      </Card>
-
-      <details className="disclosure card" open={invalid || undefined}>
-        <summary>Settings</summary>
-        <div className="card-body stack">
-          <label className="field">
-            <span className="label">System message</span>
-            <textarea
-              className="input"
-              aria-label="System message"
-              rows={2}
-              value={chat.settings.system}
-              onChange={(event) => set({ system: event.target.value })}
-            />
-            <span className="hint">Sent first, before your messages.</span>
-          </label>
-          <div className="dataset-form">
-            <NumberSetting
-              label="Temperature"
-              value={chat.settings.temperature}
-              onChange={(temperature) => set({ temperature })}
-              hint={HINTS.temperature}
-              error={bad.temperature}
-            />
-            <NumberSetting
-              label="Longest answer"
-              step="1"
-              value={chat.settings.max_new_tokens}
-              onChange={(max_new_tokens) => set({ max_new_tokens })}
-              hint={`In word pieces. ${HINTS.max_new_tokens}`}
-              error={bad.max_new_tokens}
-            />
-            <NumberSetting
-              label="Top p"
-              value={chat.settings.top_p}
-              onChange={(top_p) => set({ top_p })}
-              hint={HINTS.top_p}
-              error={bad.top_p}
-            />
-            <NumberSetting
-              label="Seed"
-              step="1"
-              placeholder="New each message"
-              value={chat.settings.seed}
-              onChange={(seed) => set({ seed })}
-              hint={HINTS.seed}
-              error={bad.seed}
-            />
-          </div>
-        </div>
-      </details>
-
-      <Card>
-        <div
-          ref={log}
-          className={`chat-log${chat.side ? ' chat-two' : ''}`}
-          role="log"
-          aria-label="Conversation"
-          aria-busy={writing}
-          onScroll={(event) => {
-            const view = event.currentTarget;
-            follow.current = view.scrollHeight - view.scrollTop - view.clientHeight < 48;
-          }}
-        >
-          {chat.side ? (
-            <div className="chat-heads">
-              {columns.map((model, column) => (
-                <div key={column} className={`chat-head chat-col-${column}`}>
-                  <strong>{model.name}</strong>
-                  <span className="muted">
-                    {[`${compactNumber(model.param_count)} weights`, ...kinds(model)].join(', ')}
-                  </span>
-                </div>
-              ))}
             </div>
-          ) : null}
-          {chat.exchanges.length ? (
-            chat.exchanges.map((exchange, at) => (
-              <div key={at} className="chat-exchange">
-                <div className="chat-ask">
-                  <span className="label">You</span>
-                  <p className="chat-text">{exchange.ask}</p>
-                </div>
-                {columns.map((model, column) => (
-                  <Reply
-                    key={column}
-                    column={column}
-                    name={model.name}
-                    answer={exchange.answers[column]}
-                    retry={() => retry(at, column)}
-                  />
+            {history.conversations.length === 0 ? (
+              <p className="muted chat-list-empty">No saved conversations yet.</p>
+            ) : (
+              <ul className="chat-list-items">
+                {history.conversations.map((saved) => (
+                  <li
+                    key={saved.id}
+                    className={`chat-item${saved.id === history.activeId ? ' on' : ''}`}
+                  >
+                    <div className="chat-item-row">
+                      <button
+                        type="button"
+                        className="chat-item-title"
+                        title={saved.title}
+                        aria-current={saved.id === history.activeId ? 'true' : undefined}
+                        disabled={writing}
+                        onClick={() => openChat(saved)}
+                      >
+                        {saved.title}
+                      </button>
+                      <button
+                        type="button"
+                        className="chat-item-more"
+                        aria-label={`More for ${saved.title}`}
+                        aria-expanded={more === saved.id}
+                        onClick={() => setMore(more === saved.id ? null : saved.id)}
+                      >
+                        …
+                      </button>
+                    </div>
+                    {more === saved.id ? (
+                      <div className="chat-item-menu">
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={writing}
+                          onClick={() => void saveChatToServer(saved)}
+                        >
+                          Save to server
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={writing}
+                          onClick={() => downloadChat(saved)}
+                        >
+                          Download
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-danger"
+                          disabled={writing}
+                          aria-label={`Delete ${saved.title}`}
+                          onClick={() => deleteChat(saved.id)}
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    ) : null}
+                  </li>
                 ))}
-              </div>
-            ))
-          ) : (
-            <p className="muted chat-start">
-              {chat.side
-                ? 'Write a message below. Both models answer it, side by side.'
-                : 'Write a message below to start a conversation.'}
-            </p>
-          )}
-        </div>
+              </ul>
+            )}
+          </aside>
+        ) : null}
 
-        <form
-          className="chat-compose"
-          onSubmit={(event) => {
-            event.preventDefault();
-            send();
-          }}
-        >
-          <textarea
-            ref={box}
-            className="input chat-box"
-            aria-label="Your message"
-            rows={2}
-            value={draft}
-            placeholder="Write a message. Enter sends, Shift+Enter starts a new line."
-            autoFocus
-            onChange={(event) => setDraft(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
-              event.preventDefault();
-              send();
-            }}
-          />
-          {writing ? (
-            <button type="button" className="btn" onClick={stop}>
-              Stop
-            </button>
-          ) : (
-            <button type="submit" className="btn btn-primary" disabled={!draft.trim() || invalid}>
-              Send
-            </button>
-          )}
-        </form>
-      </Card>
+        <div className="chat-main">
+          <Card>
+            <CardHead
+              title={chat.side ? 'Models' : 'Model'}
+              end={
+                <>
+                  {listOpen ? null : (
+                    <button type="button" className="btn btn-sm" onClick={() => showList(true)}>
+                      Show chats
+                    </button>
+                  )}
+                  <label className="help-toggle">
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      checked={chat.side}
+                      disabled={writing}
+                      onChange={(event) =>
+                        dispatch({
+                          type: 'side',
+                          on: event.target.checked,
+                          second: event.target.checked ? (parent ?? second).id : undefined,
+                        })
+                      }
+                    />
+                    Side by side
+                  </label>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={!chat.exchanges.length}
+                    onClick={newChat}
+                  >
+                    New chat
+                  </button>
+                </>
+              }
+            />
+            <div className="card-body dataset-form">
+              {columns.map((model, column) => {
+                const label = chat.side ? (column ? 'Second model' : 'First model') : 'Who answers';
+                return (
+                  <label key={column} className="field">
+                    <span className="label">{label}</span>
+                    <select
+                      className="input"
+                      aria-label={label}
+                      value={model.id}
+                      disabled={writing}
+                      onChange={(event) =>
+                        dispatch({ type: 'model', column, id: event.target.value })
+                      }
+                    >
+                      {models.map((one) => (
+                        <option key={one.id} value={one.id}>
+                          {optionLabel(one)}
+                        </option>
+                      ))}
+                    </select>
+                    {model.chat ? null : <span className="hint">{WANDER}</span>}
+                  </label>
+                );
+              })}
+            </div>
+          </Card>
+
+          <details className="disclosure card" open={invalid || undefined}>
+            <summary>Settings</summary>
+            <div className="card-body stack">
+              <label className="field">
+                <span className="label">System message</span>
+                <textarea
+                  className="input"
+                  aria-label="System message"
+                  rows={2}
+                  value={chat.settings.system}
+                  onChange={(event) => set({ system: event.target.value })}
+                />
+                <span className="hint">Sent first, before your messages.</span>
+              </label>
+              <div className="dataset-form">
+                <NumberSetting
+                  label="Temperature"
+                  value={chat.settings.temperature}
+                  onChange={(temperature) => set({ temperature })}
+                  hint={HINTS.temperature}
+                  error={bad.temperature}
+                />
+                <NumberSetting
+                  label="Longest answer"
+                  step="1"
+                  value={chat.settings.max_new_tokens}
+                  onChange={(max_new_tokens) => set({ max_new_tokens })}
+                  hint={`In word pieces. ${HINTS.max_new_tokens}`}
+                  error={bad.max_new_tokens}
+                />
+                <NumberSetting
+                  label="Top p"
+                  value={chat.settings.top_p}
+                  onChange={(top_p) => set({ top_p })}
+                  hint={HINTS.top_p}
+                  error={bad.top_p}
+                />
+                <NumberSetting
+                  label="Seed"
+                  step="1"
+                  placeholder="New each message"
+                  value={chat.settings.seed}
+                  onChange={(seed) => set({ seed })}
+                  hint={HINTS.seed}
+                  error={bad.seed}
+                />
+              </div>
+            </div>
+          </details>
+
+          <Card>
+            <div
+              ref={log}
+              className={`chat-log${chat.side ? ' chat-two' : ''}`}
+              role="log"
+              aria-label="Conversation"
+              aria-busy={writing}
+              onScroll={(event) => {
+                const view = event.currentTarget;
+                follow.current = view.scrollHeight - view.scrollTop - view.clientHeight < 48;
+              }}
+            >
+              {chat.side ? (
+                <div className="chat-heads">
+                  {columns.map((model, column) => (
+                    <div key={column} className={`chat-head chat-col-${column}`}>
+                      <strong>{model.name}</strong>
+                      <span className="muted">
+                        {[`${compactNumber(model.param_count)} weights`, ...kinds(model)].join(
+                          ', ',
+                        )}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+              {chat.exchanges.length ? (
+                chat.exchanges.map((exchange, at) => (
+                  <div key={at} className="chat-exchange">
+                    <div className="chat-ask">
+                      <span className="label">You</span>
+                      <p className="chat-text">{exchange.ask}</p>
+                    </div>
+                    {columns.map((model, column) => (
+                      <Reply
+                        key={column}
+                        column={column}
+                        name={model.name}
+                        answer={exchange.answers[column]}
+                        retry={() => retry(at, column)}
+                      />
+                    ))}
+                  </div>
+                ))
+              ) : (
+                <p className="muted chat-start">
+                  {chat.side
+                    ? 'Write a message below. Both models answer it, side by side.'
+                    : 'Write a message below to start a conversation.'}
+                </p>
+              )}
+            </div>
+
+            <form
+              className="chat-compose"
+              onSubmit={(event) => {
+                event.preventDefault();
+                send();
+              }}
+            >
+              <textarea
+                ref={box}
+                className="input chat-box"
+                aria-label="Your message"
+                rows={2}
+                value={draft}
+                placeholder="Write a message. Enter sends, Shift+Enter starts a new line."
+                autoFocus
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing)
+                    return;
+                  event.preventDefault();
+                  send();
+                }}
+              />
+              {writing ? (
+                <button type="button" className="btn" onClick={stop}>
+                  Stop
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={!draft.trim() || invalid}
+                >
+                  Send
+                </button>
+              )}
+            </form>
+          </Card>
+        </div>
+      </div>
     </>
   );
 }
@@ -667,7 +733,8 @@ function Conversation({ models }: { models: Model[] }) {
 function note(answer: Answer) {
   if (answer.state === 'stopped') return 'Stopped';
   const said = `${plural(answer.pieces ?? 0, 'word piece')} in ${(answer.seconds ?? 0).toFixed(1)} seconds`;
-  return answer.long ? `${said}. Stopped at the length limit.` : said;
+  const ended = answer.long ? `${said}. Stopped at the length limit.` : said;
+  return answer.placed ? `${ended}${answer.long ? '' : '.'} ${answer.placed}` : ended;
 }
 
 function Reply({

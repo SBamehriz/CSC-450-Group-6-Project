@@ -404,8 +404,8 @@ def create_bpb_evaluation(
             raise ApiError(
                 501,
                 "imported_model_unavailable",
-                "Imported model evaluation depends on SP9.8 (transformers/imported model "
-                "interface), which is not yet installed in this environment.",
+                "Measuring an imported model needs the transformers package. Install the hub "
+                "extra first.",
             )
         model_id = picked.id if picked is not None else None
         if picked is not None:

@@ -1,5 +1,3 @@
-# how a conversation becomes text; every new vocabulary reserves these marks
-
 from __future__ import annotations
 
 import re

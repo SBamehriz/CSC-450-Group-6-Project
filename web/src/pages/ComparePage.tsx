@@ -16,6 +16,16 @@ import { Card, CardHead, Empty, ErrorBox, Notice } from '../components/ui';
 import { compactNumber, plural, relativeDate } from '../lib/format';
 import { jobBusy, percent } from '../lib/measure';
 import { duration } from '../lib/training';
+import {
+  AddExam,
+  AnswersPanel,
+  FindBenchmark,
+  hasAnswers,
+  OWN,
+  QuestionPairs,
+  StopJob,
+  UNCHECKED,
+} from './BenchmarkExtras';
 import EvaluationsPage from './EvaluationsPage';
 
 const NOT_YET = 'Not measured yet';
@@ -124,6 +134,9 @@ function TwoModels() {
           {compared.data.models.map((side) => (
             <BenchmarkCard key={side.id} side={side} />
           ))}
+          {compared.data.models.length === 2 ? (
+            <QuestionPairs models={compared.data.models} />
+          ) : null}
           <PromptsCard models={compared.data.models} runs={compared.data.prompt_runs} />
         </>
       ) : chosen.length ? (
@@ -330,7 +343,11 @@ function BenchmarkCard({ side }: { side: CompareModel }) {
   const [typed, setTyped] = useState<string | null>(null);
   const [shots, setShots] = useState('');
   const [asChat, setAsChat] = useState(false);
+  const [marker, setMarker] = useState('');
+  const models = useQuery({ queryKey: ['models', 'all'], queryFn: api.listAllModels });
   const [jobId, setJobId] = useState<string | null>(null);
+  // found in the harness's own list, so their size is not known
+  const [extra, setExtra] = useState<string[]>([]);
   const job = useJob(jobId, () => {
     void queryClient.invalidateQueries({ queryKey: ['compare'] });
     void queryClient.invalidateQueries({ queryKey: ['benchmarkPlan', side.id] });
@@ -341,6 +358,16 @@ function BenchmarkCard({ side }: { side: CompareModel }) {
   const ticked = new Set(picked ?? (quick.length ? quick : allowed.map((b) => b.task)));
   const limit = typed ?? (quick.length ? String(QUICK_LIMIT) : '');
   const chosen = allowed.filter((b) => ticked.has(b.task));
+  const extraOn = extra.filter((task) => ticked.has(task));
+  const count = chosen.length + extraOn.length;
+  const everything = [...allowed.map((b) => b.task), ...extra];
+  const scored = new Set(side.benchmark?.scores.map((score) => score.task));
+  const unscored = scored.size ? allowed.filter((b) => !scored.has(b.task)).map((b) => b.task) : [];
+  const refreshPlans = () => void queryClient.invalidateQueries({ queryKey: ['benchmarkPlan'] });
+  const removeExam = useMutation({
+    mutationFn: (task: string) => api.deleteExam(task),
+    onSuccess: refreshPlans,
+  });
   const groups = [...new Set(allowed.map((b) => b.group))];
   const inGroup = (group: string) => allowed.filter((b) => b.group === group);
   const all = (tasks: string[]) => tasks.every((task) => ticked.has(task));
@@ -356,19 +383,30 @@ function BenchmarkCard({ side }: { side: CompareModel }) {
   const cap = limit ? Number(limit) : null;
   const questions = chosen.reduce((sum, b) => sum + asked(b, cap), 0);
   // a choice question is scored once per choice
-  const passes = chosen.reduce((sum, b) => sum + asked(b, cap) / (b.chance || 1), 0);
+  const passes = chosen.reduce((sum, b) => sum + asked(b, cap) * b.cost, 0);
   const perPass = plan.data?.seconds_per_pass ?? null;
-  const quickOn = chosen.length === quick.length && all(quick);
+  const unknown = extraOn.length ? `, plus ${extraOn.length} of unknown size` : '';
+  const sizeText = `About ${questions.toLocaleString()} questions${unknown}.`;
+  const timeText =
+    perPass !== null
+      ? `It takes about ${duration(passes * perPass)}.`
+      : 'Run once to see how long it takes.';
+  const quickOn = count === quick.length && all(quick);
+  const resumeOn = count === unscored.length && all(unscored);
+  // an exam with a marking guide is marked by another model, and a small one cannot do it
+  const needsMarker = chosen.some((b) => b.judged);
+  const markers = (models.data?.items ?? []).filter((m) => m.param_count >= 900_000_000);
   const start = useMutation({
     mutationFn: (fetchOnly: boolean) =>
       api.startBenchmark({
         model_id: side.id,
-        tasks: chosen.map((b) => b.task),
+        tasks: [...chosen.map((b) => b.task), ...extraOn],
         limit: cap,
         device: 'auto',
         fewshot: shots === '' ? null : Number(shots),
         chat: asChat,
         fetch_only: fetchOnly,
+        marker_id: needsMarker && marker ? marker : null,
       }),
     onSuccess: (started) => setJobId(started.id),
   });
@@ -386,7 +424,7 @@ function BenchmarkCard({ side }: { side: CompareModel }) {
             className="stack"
             onSubmit={(event) => {
               event.preventDefault();
-              if (chosen.length && !busy) start.mutate(false);
+              if (count && !busy) start.mutate(false);
             }}
           >
             <div className="seg" role="group" aria-label="Benchmark sets">
@@ -419,18 +457,28 @@ function BenchmarkCard({ side }: { side: CompareModel }) {
               })}
               <button
                 type="button"
-                className={chosen.length === allowed.length ? 'on' : undefined}
-                aria-pressed={chosen.length === allowed.length}
-                onClick={() => setPicked(allowed.map((b) => b.task))}
+                className={count === everything.length ? 'on' : undefined}
+                aria-pressed={count === everything.length}
+                onClick={() => setPicked(everything)}
               >
                 Everything
               </button>
+              {unscored.length ? (
+                <button
+                  type="button"
+                  className={resumeOn ? 'on' : undefined}
+                  aria-pressed={resumeOn}
+                  onClick={() => setPicked(unscored)}
+                >
+                  Not scored yet
+                </button>
+              ) : null}
             </div>
             <details className="disclosure">
               <summary>
                 Pick single benchmarks{' '}
                 <span className="muted">
-                  ({chosen.length} of {allowed.length})
+                  ({count} of {everything.length})
                 </span>
               </summary>
               <div className="stack">
@@ -451,10 +499,55 @@ function BenchmarkCard({ side }: { side: CompareModel }) {
                             {b.locked ? ', needs a Hugging Face sign-in' : ''}
                           </span>
                         </label>
+                        {group === OWN ? (
+                          <>
+                            {' '}
+                            <button
+                              type="button"
+                              className="btn-link"
+                              aria-label={`Delete ${b.name}`}
+                              disabled={removeExam.isPending}
+                              onClick={() => removeExam.mutate(b.task)}
+                            >
+                              Delete
+                            </button>
+                          </>
+                        ) : null}
                       </div>
                     ))}
                   </div>
                 ))}
+                {extra.length ? (
+                  <div role="group" aria-label={UNCHECKED}>
+                    <span className="label">{UNCHECKED}</span>
+                    {extra.map((task) => (
+                      <div key={task}>
+                        <label className="help-toggle">
+                          <input
+                            type="checkbox"
+                            checked={ticked.has(task)}
+                            onChange={() => flip([task])}
+                          />
+                          {task} <span className="muted">size not known</span>
+                        </label>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+                {removeExam.error ? <Notice tone="bad">{removeExam.error.message}</Notice> : null}
+                <AddExam
+                  onAdded={(exam) => {
+                    setPicked([...ticked, exam.task]);
+                    refreshPlans();
+                  }}
+                />
+                <FindBenchmark
+                  added={extra}
+                  onAdd={(task) => {
+                    setExtra([...extra, task]);
+                    setPicked([...ticked, task]);
+                  }}
+                />
               </div>
             </details>
             <div className="dataset-form">
@@ -486,13 +579,13 @@ function BenchmarkCard({ side }: { side: CompareModel }) {
                 <span className="hint">Published scores often use 5.</span>
               </label>
               <div>
-                <button type="submit" className="btn btn-primary" disabled={!chosen.length || busy}>
-                  {busy ? 'Answering…' : `Run ${plural(chosen.length, 'benchmark')}`}
+                <button type="submit" className="btn btn-primary" disabled={!count || busy}>
+                  {busy ? 'Answering…' : `Run ${plural(count, 'benchmark')}`}
                 </button>{' '}
                 <button
                   type="button"
                   className="btn"
-                  disabled={!chosen.length || busy}
+                  disabled={!count || busy}
                   title="Download them now, so a later run needs no internet"
                   onClick={() => start.mutate(true)}
                 >
@@ -510,22 +603,58 @@ function BenchmarkCard({ side }: { side: CompareModel }) {
                 Lay the questions out as a chat
               </label>
             ) : null}
-            {chosen.length ? (
+            {needsMarker ? (
+              <div className="dataset-form">
+                <ModelSelect
+                  label="Marker model"
+                  models={markers}
+                  value={marker}
+                  onChange={setMarker}
+                />
+                <p className="hint">
+                  {markers.length
+                    ? 'It reads each answer and its marking guide, and says if it earns the mark.'
+                    : 'Import a model of about 1 billion parameters or more to mark these answers.'}
+                </p>
+              </div>
+            ) : null}
+            {count ? (
               <p className="hint">
-                About {questions.toLocaleString()} questions.{' '}
-                {perPass !== null
-                  ? `It takes about ${duration(passes * perPass)}.`
-                  : 'Run once to see how long it takes.'}
+                {chosen.length ? `${sizeText} ${timeText}` : 'Size not known.'}
               </p>
             ) : null}
           </form>
         ) : null}
         {start.error ? <Notice tone="bad">{start.error.message}</Notice> : null}
         <JobStatus job={job.data} />
+        <StopJob job={job.data} />
         {side.benchmark ? (
-          <Scores result={side.benchmark} />
+          <Scores result={side.benchmark} modelId={side.id} />
         ) : allowed.length ? (
           <p className="muted">No benchmark results yet.</p>
+        ) : null}
+        {side.benchmark?.stopped ? (
+          <p className="hint">Stopped early. The scores so far are kept.</p>
+        ) : null}
+        {side.benchmark?.failed.length ? (
+          <details className="disclosure" open>
+            <summary>
+              No score <span className="muted">({side.benchmark.failed.length})</span>
+            </summary>
+            <ul>
+              {side.benchmark.failed.map((row) => (
+                <li key={row.task}>
+                  <strong>{row.name}</strong>: {row.reason}
+                </li>
+              ))}
+            </ul>
+          </details>
+        ) : null}
+        {side.source === 'hub' ? (
+          <p className="hint">
+            An imported model may have seen these public questions in its training. A model trained
+            here has not.
+          </p>
         ) : null}
         {refused.length ? (
           <details className="disclosure" open={!allowed.length}>
@@ -546,7 +675,9 @@ function BenchmarkCard({ side }: { side: CompareModel }) {
   );
 }
 
-export function Scores({ result }: { result: BenchmarkResult }) {
+export function Scores({ result, modelId }: { result: BenchmarkResult; modelId: string }) {
+  const [looking, setLooking] = useState<string | null>(null);
+  const looked = result.scores.filter(hasAnswers).find((score) => score.task === looking);
   return (
     <>
       <div className="scroll-x">
@@ -566,6 +697,20 @@ export function Scores({ result }: { result: BenchmarkResult }) {
                 <td>
                   {score.name}
                   {score.note ? <span className="muted"> ({score.note})</span> : null}
+                  {hasAnswers(score) ? (
+                    <>
+                      {' '}
+                      <button
+                        type="button"
+                        className="btn-link"
+                        aria-label={`Answers for ${score.name}`}
+                        aria-expanded={looking === score.task}
+                        onClick={() => setLooking(looking === score.task ? null : score.task)}
+                      >
+                        Answers
+                      </button>
+                    </>
+                  ) : null}
                 </td>
                 <td className="num">
                   <strong>
@@ -596,6 +741,12 @@ export function Scores({ result }: { result: BenchmarkResult }) {
           : ''}
         {result.finished_at ? ` Measured ${relativeDate(result.finished_at)}.` : ''}
       </p>
+      <div>
+        <a className="btn btn-sm" href={api.benchmarkExportUrl(modelId)} download>
+          Download scores (CSV)
+        </a>
+      </div>
+      {looked ? <AnswersPanel key={`${looked.job_id} ${looked.task}`} score={looked} /> : null}
     </>
   );
 }

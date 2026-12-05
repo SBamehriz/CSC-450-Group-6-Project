@@ -75,7 +75,7 @@ class NoParquetCopy(RuntimeError):
 def get_hf_headers() -> dict[str, str]:
     """Build request headers with optional credentials from server environment."""
     headers = {
-        "User-Agent": "Forge-CSC450/1.0",
+        "User-Agent": "Forge/1.0",
         "Accept": "application/json",
     }
     # Keep credentials securely on the server

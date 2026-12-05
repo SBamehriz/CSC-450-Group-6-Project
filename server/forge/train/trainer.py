@@ -15,7 +15,7 @@ import torch
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from forge import chatformat
+from forge import chatformat, placement
 from forge.config import get_settings
 from forge.db import get_engine, open_session
 from forge.gpu import free_gpu_memory
@@ -26,15 +26,18 @@ from forge.train.metrics import MetricBuffer
 from forge.train.model import GPT
 from forge.train.presets import (
     CUDA_CONTEXT_BYTES,
+    TUNING_BITS,
     ModelConfig,
     loose,
     training_memory,
+    training_split,
     tuned_with,
     tuning_memory,
 )
 from forge.train.settings import TrainSettings, learning_rate
 
 CHECKPOINT_FORMAT = "forge-gpt-v1"
+BIG_SAVE = 2 * 2**30
 # a save point with only the added weights of a LoRA model
 LORA_FORMAT = "forge-lora-v1"
 REPORT_EVERY = 5
@@ -124,11 +127,38 @@ def needed_memory(
     return sum(training_memory(config, share).values())
 
 
-def peak_memory(device: str) -> int | None:
-    # the most one card has held for this run so far, as PyTorch counts it
+def peak_memory(device: str, spread: bool = False) -> int | None:
+    # the most the cards have held for this run so far, as PyTorch counts it
     if device != "cuda":
         return None
-    return max(int(torch.cuda.max_memory_reserved(i)) for i in range(torch.cuda.device_count()))
+    held = [int(torch.cuda.max_memory_reserved(i)) for i in range(torch.cuda.device_count())]
+    # a spread model is one copy over all the cards; copies are counted by the fullest card
+    return sum(held) if spread else max(held)
+
+
+def most_at_once(batch_size: int, fits) -> int:
+    # the most sequences in one pass that fit, among the sizes that divide a step evenly
+    for size in range(batch_size, 0, -1):
+        if batch_size % size == 0 and fits(size):
+            return size
+    return 0
+
+
+def clip_spread(parameters, most: float) -> None:
+    # the size of the whole gradient is added up in main memory: the weights sit on several cards
+    grads = [one.grad for one in parameters if one.grad is not None]
+    total = math.sqrt(sum(float(grad.float().pow(2).sum()) for grad in grads))
+    if total > most:
+        for grad in grads:
+            grad.mul_(most / (total + 1e-6))
+
+
+def _too_big(name: str, needed: int, room: list[int], more: str) -> JobFailed:
+    cards = "the graphics card" if len(room) == 1 else f"the {len(room)} graphics cards together"
+    return JobFailed(
+        f"{name} needs about {needed / 1e9:.1f} GB of graphics card memory to train this way, "
+        f"and {cards} have {sum(room) / 1e9:.1f} GB free. {more}"
+    )
 
 
 def pick_micro_batch(
@@ -199,7 +229,9 @@ def load_checkpoint(checkpoint: Checkpoint) -> dict:
             f"The save point at step {checkpoint.step:,} changed on disk since it was saved, "
             "so it can't be trusted. Restore it from a backup or start a new run."
         )
-    return torch.load(path, map_location="cpu", weights_only=False)
+    # a big save point is read from the disk as it is needed, not all into main memory
+    lazy = path.stat().st_size >= BIG_SAVE
+    return torch.load(path, map_location="cpu", weights_only=False, mmap=lazy)
 
 
 def latest_checkpoint(session: Session, run_id: uuid.UUID) -> Checkpoint | None:
@@ -440,14 +472,57 @@ def _train(job_id: uuid.UUID) -> dict:
 
     device = pick_device(asked_device)
     dtype = torch.bfloat16 if device == "cuda" and real_bf16() else None
-    # the added weights train on one card
-    cards = min(card_count(device), 1) if method else card_count(device)
-    micro = settings.micro_batch_size or pick_micro_batch(
-        config, settings.batch_size, device, max(1, cards), parameters if method else 0, method
-    )
+    room = placement.card_room() if device == "cuda" else []
+    cards = len(room)
+    # cards that can't copy to each other can't each hold a copy; a spread model still works
+    linked = cards < 2 or placement.links_ok(tuple(range(cards)))
+    spot, homes = None, None
+    if method and room:
+        # the frozen model keeps halves when the card works in halves, and is packed for QLoRA
+        ladder = (TUNING_BITS[method] if dtype is not None or method == "qlora" else 32,)
+
+        def placed(size: int):
+            needs = tuning_memory(config, parameters, size, method)
+            beside = sum(needs.values()) - needs["weights"]
+            return placement.place(
+                parameters, room, ladder, beside, config.vocab_size * config.d_model
+            )
+
+        micro = settings.micro_batch_size or most_at_once(settings.batch_size, placed) or 1
+        spot = placed(micro)
+        if spot is None:
+            raise _too_big(
+                model_name,
+                needed_memory(config, micro, 1, parameters, method),
+                room,
+                "Choose QLoRA, a shorter reading window, or fewer sequences per pass.",
+            )
+        cards = len(spot.cards)
+    elif room and needed_memory(config, 1, 1, 0, None) > max(room) * placement.USABLE:
+        # too big for any one card: its blocks go on the cards, one after another
+        micro = (
+            settings.micro_batch_size
+            or most_at_once(settings.batch_size, lambda size: training_split(config, size, room))
+            or 1
+        )
+        homes = training_split(config, micro, room)
+        if homes is None:
+            raise _too_big(
+                model_name,
+                needed_memory(config, micro, 1, 0, None),
+                room,
+                "Choose a smaller model, or a computer with more graphics card memory.",
+            )
+        cards = len(set(homes))
+    else:
+        cards = card_count(device) if linked else 1
+        micro = settings.micro_batch_size or pick_micro_batch(
+            config, settings.batch_size, device, max(1, cards), parameters if method else 0, method
+        )
     if settings.batch_size % micro:
         micro = 1
     accumulation = settings.batch_size // micro
+    spread = bool(homes) or bool(spot and spot.spread)
 
     if device == "cuda":
         for card in range(torch.cuda.device_count()):
@@ -455,12 +530,15 @@ def _train(job_id: uuid.UUID) -> dict:
     torch.manual_seed(seed)
     model: GPT | Tuned
     if method:
-        model = tuned(added, model_name, config.dropout, device, dtype)
+        model = tuned(added, model_name, config.dropout, spot, dtype)
+    elif homes:
+        model = GPT(config)
+        model.spread(homes, not linked)
     else:
         model = GPT(config).to(device)
     # two or more cards split each pass; save points keep the plain model's weights
     runner: torch.nn.Module = model
-    if cards > 1 and isinstance(model, GPT):
+    if cards > 1 and isinstance(model, GPT) and not homes:
         model.autocast_dtype = dtype
         runner = torch.nn.DataParallel(model)
     optimizer = model.configure_optimizer(settings.learning_rate, settings.weight_decay)
@@ -481,6 +559,9 @@ def _train(job_id: uuid.UUID) -> dict:
         torch.set_rng_state(state["rng"]["torch"])
         if device == "cuda" and state["rng"].get("cuda") is not None:
             torch.cuda.set_rng_state(state["rng"]["cuda"])
+        # let go of the file, so the save point can be replaced later
+        del state
+        gc.collect()
         with Session(get_engine()) as session:
             session.execute(
                 delete(MetricPoint).where(
@@ -495,16 +576,20 @@ def _train(job_id: uuid.UUID) -> dict:
         "accumulation": accumulation,
         "cards": cards,
         "card_names": [torch.cuda.get_device_name(i) for i in range(cards)],
+        # one model over the cards, not a copy on each
+        "spread": spread,
+        "cards_linked": linked,
     }
 
     def planned() -> None:
         if device == "cuda":
             facts["planned_memory_bytes"] = (
-                needed_memory(config, micro, cards, parameters, method) - CUDA_CONTEXT_BYTES
+                needed_memory(config, micro, 1 if spread else cards, parameters, method)
+                - CUDA_CONTEXT_BYTES
             )
 
     def memory() -> dict:
-        peak = peak_memory(device)
+        peak = peak_memory(device, spread)
         if peak is None or peak == facts.get("peak_memory_bytes"):
             return {}
         facts["peak_memory_bytes"] = peak
@@ -605,7 +690,10 @@ def _train(job_id: uuid.UUID) -> dict:
                 elif not math.isfinite(total):
                     raise _nan(step + 1)
                 if settings.grad_clip:
-                    torch.nn.utils.clip_grad_norm_(model.parameters(), settings.grad_clip)
+                    if spread:
+                        clip_spread(model.parameters(), settings.grad_clip)
+                    else:
+                        torch.nn.utils.clip_grad_norm_(model.parameters(), settings.grad_clip)
                 optimizer.step()
                 step_tokens = settings.batch_size * window
                 tokens_seen += step_tokens

@@ -201,12 +201,43 @@ def test_hub_import_refuses_before_downloading(client, monkeypatch, tmp_path, fi
     assert client.get("/api/jobs?job_type=model_import").json()["total"] == 0
 
 
+def test_hub_import_refuses_a_model_that_takes_pictures(client, monkeypatch, tmp_path):
+    names = ("config.json", "tokenizer.json", "model.safetensors")
+    (tmp_path / "config.json").write_text(json.dumps({"vision_config": {}}))
+    fake_hub(monkeypatch, tmp_path, {name: {"size": 10, "sha256": "a"} for name in names})
+    response = client.post("/api/models/import", json={"repo_id": "someone/tiny-gpt"})
+    assert response.status_code == 409
+    assert "text only" in response.json()["error"]["message"]
+    assert client.get("/api/jobs?job_type=model_import").json()["total"] == 0
+
+
 def test_hub_import_refuses_a_gated_model_and_a_bad_name(client, monkeypatch, tmp_path):
     fake_hub(monkeypatch, tmp_path, {}, gated=True)
     response = client.post("/api/models/import", json={"repo_id": "someone/tiny-gpt"})
     assert "gated" in response.json()["error"]["message"]
     response = client.post("/api/models/import", json={"repo_id": "../../etc"})
     assert "owner/name" in response.json()["error"]["message"]
+
+
+@pytest.mark.parametrize("status, said", [(401, "sign in on this"), (403, "can't open it yet")])
+def test_hub_import_says_why_a_gated_model_will_not_download(client, monkeypatch, status, said):
+    # a gated model lists its files, and only says no when one is read
+    import httpx
+    import huggingface_hub
+    from huggingface_hub.utils import GatedRepoError
+
+    names = ("config.json", "tokenizer.json", "model.safetensors")
+    listed = {name: {"size": 10, "sha256": "a"} for name in names}
+    monkeypatch.setattr(hub, "listing", lambda repo_id, revision: (listed, {"commit": "c0ffee"}))
+
+    def closed(*args, **kwargs):
+        request = httpx.Request("GET", "https://huggingface.co/someone/gated")
+        raise GatedRepoError("no", response=httpx.Response(status, request=request))
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", closed)
+    response = client.post("/api/models/import", json={"repo_id": "someone/gated"})
+    assert response.status_code == 409
+    assert said in response.json()["error"]["message"]
 
 
 @needs_hf
@@ -376,7 +407,8 @@ def test_a_mid_size_model_gets_its_benchmarks_with_intervals(client, db, monkeyp
     seen = {}
 
     def fake_evaluate(loaded, tasks, limit, **how):
-        seen["tasks"], seen["limit"] = tasks, limit
+        seen.setdefault("tasks", []).extend(tasks)
+        seen["limit"] = limit
         return {
             "results": {
                 "hellaswag": {"acc,none": 0.3, "acc_norm,none": 0.31, "acc_norm_stderr,none": 0.01},
@@ -424,7 +456,7 @@ def test_a_run_says_how_it_was_measured(client, db, monkeypatch):
     body = {"model_id": str(model.id), "tasks": ["piqa"], "fewshot": 5, "chat": True}
     done = finished(client, client.post("/api/benchmarks", json=body).json())
     assert done["status"] == "completed", done
-    assert seen == {"fewshot": 5, "chat": True}
+    assert seen["fewshot"] == 5 and seen["chat"] is True and seen["keep"]
     side = client.get(f"/api/compare?model_ids={model.id}").json()["models"][0]
     note = side["benchmark"]["scores"][0]["note"]
     assert note == "5 examples shown first, chat layout, 3 too long for the model"

@@ -8,7 +8,7 @@ pytest.importorskip("transformers")
 
 from tiny import make_forge_model  # noqa: E402
 
-from forge import chat_api, measuring  # noqa: E402
+from forge import chat_api, measuring, placement  # noqa: E402
 from forge.chatformat import END_ID, SPECIAL_TOKENS  # noqa: E402
 
 USER_ID = SPECIAL_TOKENS.index("<|user|>")
@@ -191,17 +191,9 @@ def test_an_export_carries_the_chat_layout_for_a_model_that_learned_to_chat(db, 
         assert theirs.generation_config.eos_token_id == 0
 
 
-def test_a_model_too_big_for_the_free_card_runs_on_the_processor(client, db, monkeypatch):
-    seen = []
-    real = measuring.load
-
-    def load(model_id, checkpoint_id=None, asked="auto"):
-        seen.append(asked)
-        return real(model_id, checkpoint_id, "cpu")
-
-    monkeypatch.setattr(measuring, "load", load)
-    monkeypatch.setattr(measuring, "card_room", lambda: 1000)
-    ask(client, make_forge_model(db, always=200), temperature=0, max_new_tokens=2)
-    monkeypatch.setattr(measuring, "card_room", lambda: 10**9)
-    ask(client, make_forge_model(db, always=200), temperature=0, max_new_tokens=2)
-    assert seen == ["cpu", "auto"]
+def test_a_model_too_big_for_every_way_of_holding_it_runs_on_the_processor(db, monkeypatch):
+    # no card has room, packed or not, and main memory can't be counted on
+    monkeypatch.setattr(measuring, "card_room", lambda: [1000])
+    monkeypatch.setattr(placement, "memory_room", lambda: 0)
+    loaded = measuring.load(make_forge_model(db, always=200).id, None)
+    assert loaded.device == "cpu" and loaded.placed == "" and not loaded.half

@@ -2,9 +2,10 @@
 
 import math
 import os
+import shutil
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib.util import find_spec
 from typing import Literal
 
@@ -12,6 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from forge import gpu
+from forge.config import ensure_data_dir
 from forge.measure_api import work_per_token
 from forge.measuring import pick_checkpoint
 from forge.models import Bucket, Dataset, DatasetBuild, Document, Model, SpeedTest
@@ -31,6 +33,7 @@ from forge.train.presets import (
     ModelConfig,
     count_params,
     loose,
+    lora_params,
     tuned_with,
     tuning_memory,
 )
@@ -54,7 +57,11 @@ LORA_RATE = 2e-4
 # an imported model may read more at once; this many word pieces keeps the memory low
 IMPORTED_WINDOW = 2048
 DEFAULT_HOURS = 1.0
-SMALLEST, LARGEST = 100_000, 100_000_000_000
+SMALLEST, LARGEST = 100_000, 10_000_000_000_000
+# a save point holds the weights and what the optimizer keeps for each
+SAVE_BYTES = 12
+# the best, the latest, and the one being written
+SAVES_KEPT = 3
 SMALLEST_DEFAULT = 1_000_000
 CPU_PASS = 8
 # a guess of the word pieces in some text, until it has been made into a training set
@@ -167,6 +174,26 @@ def pass_size(config: ModelConfig, most: int, free: int, need: Need | None = Non
         else:
             high = middle - 1
     return low
+
+
+def sized(
+    config: ModelConfig, need: Need, share: int, batch: int, here: Computer, copies: bool
+) -> tuple[int, bool]:
+    """Sequences per pass that fit, and whether the model is spread over the cards to do it.
+
+    A copy on each card has to fit the smallest card; one model alone takes the roomiest. When no
+    single card holds it, it is spread over all of them. 0 when nothing fits.
+    """
+    free = [card.free_bytes for card in here.cards]
+    fit = pass_size(config, share, min(free) if copies else max(free), need)
+    if fit or len(free) < 2:
+        return fit, False
+    fit = pass_size(config, batch, int(sum(free) * USABLE), need)
+    return fit, fit > 0
+
+
+def disk_free() -> int:
+    return shutil.disk_usage(ensure_data_dir()).free
 
 
 def computer(device: str) -> tuple[Computer, list[str]]:
@@ -334,7 +361,9 @@ def plan(session: Session, request: PlanRequest) -> PlanOut:
     free = _free(here)
 
     def fits(config: ModelConfig) -> bool:
-        return free is None or memory_bytes(config, 1) <= free * USABLE
+        if free is None:
+            return True
+        return sized(config, lambda size: memory_bytes(config, size), 1, 1, here, True)[0] > 0
 
     base, problem = None, None
     if request.base_model_id:
@@ -349,23 +378,34 @@ def plan(session: Session, request: PlanRequest) -> PlanOut:
     blocked: dict[Method, str | None] = {}
     if base is not None:
         imported = base.source == "hub"
-        window = min(base.ctx_len, IMPORTED_WINDOW) if imported else base.ctx_len
-        config = loose(base.n_layer, base.d_model, base.n_head, window, base.vocab_size)
-        parameters = base.param_count if imported else count_params(config)
+        whole = loose(base.n_layer, base.d_model, base.n_head, base.ctx_len, base.vocab_size)
+        parameters = base.param_count if imported else count_params(whole)
+        # LoRA and QLoRA may read less at once than the model can, which takes less memory
+        window = request.ctx_len or (IMPORTED_WINDOW if imported else base.ctx_len)
+        short = replace(whole, ctx_len=min(window, base.ctx_len))
+        shapes: dict[Method, ModelConfig] = {"full": whole, "lora": short, "qlora": short}
         for key in SHAPE_KEYS:
             why[key] = f"A fine-tune keeps the shape of {base.name}."
-        if window < base.ctx_len:
-            why["ctx_len"] = (
-                f"{base.name} can read more at once. {window:,} word pieces keeps the memory low."
-            )
         blocked = {way: unusable(way, base, here) for way in METHODS}
-        least = {way: _need(config, parameters, way)(1) for way in METHODS}
-        suggested, why["method"] = _suggest(
-            base,
-            blocked,
-            {way: None if free is None else least[way] <= free * USABLE for way in METHODS},
-        )
+
+        def holds(way: Method) -> bool | None:
+            if free is None:
+                return None
+            need = _need(shapes[way], parameters, way)
+            return sized(shapes[way], need, 1, 1, here, way == "full")[0] > 0
+
+        suggested, why["method"] = _suggest(base, blocked, {way: holds(way) for way in METHODS})
         method = request.method or suggested
+        config = shapes[method]
+        if method != "full":
+            why["ctx_len"] = "Word pieces read at once. Fewer takes less memory."
+            if request.ctx_len:
+                why["ctx_len"] = "You chose this."
+            elif config.ctx_len < base.ctx_len:
+                why["ctx_len"] = (
+                    f"{base.name} can read more at once. {config.ctx_len:,} word pieces keeps "
+                    "the memory low."
+                )
         if blocked[method] and not problem:
             blockers.append(f"{WAYS[method]} can't be used here. {blocked[method]}")
         why["parameters"] = f"The same size as {base.name}, the model it starts from."
@@ -516,14 +556,29 @@ def plan(session: Session, request: PlanRequest) -> PlanOut:
     if tokens is not None and not exact:
         warnings.append("The amount of text is a guess until it is prepared for training.")
 
-    # the added weights of LoRA train on one card
-    cards = len(here.cards) if method == "full" else min(1, len(here.cards))
+    # a full run keeps a copy on each card; the frozen model of LoRA sits on one
+    copies = method == "full"
+    cards = len(here.cards) if copies else min(1, len(here.cards))
     share = math.ceil(batch / max(1, cards))
     need = _need(config, parameters, method)
+    spread = False
     if here.cards:
         assert free is not None
-        per_pass = pass_size(config, share, free, need)
-        if not per_pass:
+        per_pass, spread = sized(config, need, share, batch, here, copies)
+        if spread:
+            # no single card holds it, so it is one model over all of them
+            cards = len(here.cards)
+        free = sum(card.free_bytes for card in here.cards) if spread else free
+        if not copies and not spread:
+            free = max(card.free_bytes for card in here.cards)
+        if not per_pass and len(here.cards) > 1:
+            blockers.append(
+                f"This model needs about {_gb(need(1))} of graphics card memory to train, and "
+                f"the {len(here.cards)} graphics cards have "
+                f"{_gb(sum(card.free_bytes for card in here.cards))} free in all. Choose a smaller "
+                "size, or a computer with more graphics card memory."
+            )
+        elif not per_pass:
             blockers.append(
                 f"This model needs about {_gb(need(1))} of graphics card memory "
                 f"to train, and {_gb(free)} is free. Choose a smaller size, or a computer with a "
@@ -540,8 +595,11 @@ def plan(session: Session, request: PlanRequest) -> PlanOut:
         name = here.cards[0].name if cards == 1 else f"{cards} x {here.cards[0].name}"
     methods = []
     for way in METHODS if base is not None else ():
-        needs = _need(config, parameters, way)
-        fit = pass_size(config, share, free, needs) if free is not None else None
+        needs = _need(shapes[way], parameters, way)
+        fit = None
+        if here.cards:
+            each = math.ceil(batch / len(here.cards)) if way == "full" else batch
+            fit = sized(shapes[way], needs, each, batch, here, way == "full")[0]
         methods.append(
             PlanMethod(
                 method=way,
@@ -557,9 +615,23 @@ def plan(session: Session, request: PlanRequest) -> PlanOut:
         card_name=name,
         sequences_per_pass=max(1, per_pass),
         fits=None if not here.cards else per_pass > 0,
+        spread=spread,
     )
+    if spread:
+        why["memory"] = (
+            f"No single card holds it, so it is split over the {cards} cards. They work one "
+            "after another, which adds room but not speed."
+        )
+    saves = SAVES_KEPT * SAVE_BYTES * (parameters if copies else lora_params(config))
+    if saves > disk_free():
+        warnings.append(
+            f"Its save points need about {_gb(saves)} of disk, and {_gb(disk_free())} is free. "
+            "Free some space before you start."
+        )
 
-    speed, source = _speed(config, test, here)
+    # only copies on each card add speed; a spread model uses its cards one after another
+    alone = Computer(here.cards[:1], here.cpu_count, here.nvidia)
+    speed, source = _speed(config, test, here if copies and not spread else alone)
     if source == "none":
         warnings.append(
             "The time is a rough guess. Run the speed test in Settings for a real number."

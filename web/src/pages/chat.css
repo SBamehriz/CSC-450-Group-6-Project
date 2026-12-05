@@ -160,3 +160,124 @@ textarea.chat-box {
     display: inline;
   }
 }
+
+/* past chats beside the conversation */
+.chat-layout {
+  display: grid;
+  grid-template-columns: 15rem minmax(0, 1fr);
+  gap: var(--s4);
+  align-items: start;
+}
+
+.chat-layout.chat-list-off {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.chat-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  min-width: 0;
+}
+
+.chat-list {
+  position: sticky;
+  top: var(--s4);
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 2 * var(--s4));
+}
+
+.chat-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  padding: var(--s3) var(--s4);
+  border-bottom: 1px solid var(--rule-soft);
+}
+
+.chat-list-empty {
+  margin: 0;
+  padding: var(--s4);
+}
+
+.chat-list-items {
+  margin: 0;
+  padding: var(--s2);
+  list-style: none;
+  overflow-y: auto;
+}
+
+.chat-item {
+  border-radius: var(--radius);
+}
+
+.chat-item.on {
+  background: var(--accent-soft);
+}
+
+.chat-item-row {
+  display: flex;
+  align-items: center;
+}
+
+.chat-item-title,
+.chat-item-more {
+  min-height: 36px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+.chat-item-title {
+  flex: 1;
+  min-width: 0;
+  padding: var(--s1) var(--s2);
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-item.on .chat-item-title {
+  color: var(--accent-text);
+  font-weight: 500;
+}
+
+.chat-item-more {
+  padding: 0 var(--s2);
+  color: var(--ink-muted);
+}
+
+.chat-item-title:hover:not(:disabled),
+.chat-item-more:hover {
+  background: var(--accent-soft);
+}
+
+.chat-item-title:disabled {
+  cursor: default;
+  color: var(--ink-muted);
+}
+
+.chat-item-menu {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+  padding: var(--s1) var(--s2) var(--s2);
+}
+
+/* narrow screens put the list on top */
+@media (max-width: 900px) {
+  .chat-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .chat-list {
+    position: static;
+    max-height: 14rem;
+  }
+}

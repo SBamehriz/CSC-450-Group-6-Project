@@ -148,13 +148,13 @@ def test_bad_config_is_caught_early():
         (
             {"ctx_len": 333},
             "This model would read a context of 333 word pieces, and Forge's "
-            "GPT reads 64 to 8,192, in steps of 64.",
+            "GPT reads 64 to 131,072, in steps of 64.",
         ),
-        ({"n_layer": 129}, "This model would have 129 blocks, and Forge's GPT has 1 to 128."),
-        ({"n_layer": 0}, "This model would have 0 blocks, and Forge's GPT has 1 to 128."),
+        ({"n_layer": 1025}, "This model would have 1025 blocks, and Forge's GPT has 1 to 1024."),
+        ({"n_layer": 0}, "This model would have 0 blocks, and Forge's GPT has 1 to 1024."),
         (
-            {"d_model": 16384, "n_head": 8},
-            "This model would have a width of 16,384, and Forge's GPT has a width of 1 to 8,192.",
+            {"d_model": 131072, "n_head": 8},
+            "This model would have a width of 131,072, and Forge's GPT has a width of 1 to 65,536.",
         ),
         ({"dropout": 0.5}, "Dropout goes from 0, the default, to 0.2."),
     ):

@@ -77,7 +77,7 @@ def _to_out(bucket: Bucket, documents: int, parsed: int, chars: int) -> BucketOu
 def _load_one(session: Session, bucket_id: uuid.UUID) -> Bucket:
     bucket = session.get(Bucket, bucket_id)
     if bucket is None:
-        raise ApiError(404, "not_found", "No bucket with that id.")
+        raise ApiError(404, "not_found", "No collection with that id.")
     return bucket
 
 
@@ -118,7 +118,7 @@ def create_bucket(payload: BucketCreate, session: Session = Depends(get_session)
         select(Bucket).where(Bucket.name == payload.name)
     ).scalar_one_or_none()
     if existing is not None:
-        raise ApiError(409, "name_taken", f"A bucket named {payload.name!r} already exists.")
+        raise ApiError(409, "name_taken", f"A collection named {payload.name!r} already exists.")
 
     bucket = Bucket(name=payload.name, description=payload.description)
     session.add(bucket)
@@ -143,7 +143,9 @@ def update_bucket(
             select(Bucket).where(Bucket.name == payload.name)
         ).scalar_one_or_none()
         if clash is not None:
-            raise ApiError(409, "name_taken", f"A bucket named {payload.name!r} already exists.")
+            raise ApiError(
+                409, "name_taken", f"A collection named {payload.name!r} already exists."
+            )
         bucket.name = payload.name
 
     if payload.description is not None:

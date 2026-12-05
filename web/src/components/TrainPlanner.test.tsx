@@ -43,6 +43,7 @@ const plan = (over: Partial<Plan> = {}): Plan => ({
     card_name: 'RTX 3050',
     sequences_per_pass: 16,
     fits: true,
+    spread: false,
   },
   time: { tokens_per_sec: 40_000, hours: 1.5, source: 'measured' },
   warnings: [],
@@ -129,6 +130,7 @@ it('plans with Forge choosing everything, and starts with that plan', async () =
     base_model_id: null,
     shape: plan().shape,
     method: 'full',
+    window: null,
     dropout: 0,
     settings: plan().settings,
     seed: 0,
@@ -150,7 +152,7 @@ it('picks the collection from the address and shows its kind', async () => {
   const planned = vi.spyOn(api, 'plan').mockResolvedValue(plan());
   page('/train?data=bucket-2');
   await waitFor(() => expect(asked(planned)).toMatchObject({ bucket_id: 'bucket-2' }));
-  expect(screen.getByRole('option', { name: 'Talks (chat, 2.5K word pieces)' })).toBeTruthy();
+  expect(screen.getByRole('option', { name: 'Talks (chat, about 2.5K word pieces)' })).toBeTruthy();
   expect(screen.getByText('Conversations: the model learns to answer.')).toBeTruthy();
 });
 
@@ -283,7 +285,35 @@ it('offers three ways to fine-tune and sends the one you pick', async () => {
   await waitFor(() => expect(go).toHaveProperty('disabled', false));
   fireEvent.click(go);
   await screen.findByText('Run page');
-  expect(asked(train)).toMatchObject({ base_model_id: 'hub-1', method: 'qlora', shape: null });
+  expect(asked(train)).toMatchObject({
+    base_model_id: 'hub-1',
+    method: 'qlora',
+    shape: null,
+    window: 256,
+  });
+});
+
+it('lets LoRA read fewer word pieces at once, and says when a model is split over cards', async () => {
+  vi.spyOn(api, 'listAllModels').mockResolvedValue({
+    items: [model({ id: 'hub-1', name: 'Hub model', source: 'hub' })],
+    total: 1,
+  });
+  const lora = plan({
+    fine_tune: true,
+    method: 'lora',
+    suggested: 'lora',
+    methods: [{ method: 'lora', needed_bytes: 2 ** 30, fits: true, blocked: null }],
+    why: { ...WHY, ctx_len: 'Word pieces read at once. Fewer takes less memory.' },
+    memory: { ...plan().memory, cards: 2, card_name: '2 x A100', spread: true },
+  });
+  const planned = vi.spyOn(api, 'plan').mockResolvedValue(lora);
+  page('/train?from=hub-1');
+  const reads = await screen.findByRole('textbox', { name: 'Reading window' });
+  expect(reads).toHaveProperty('value', '256');
+  expect(screen.getByText(/Split over 2 x A100, 16 sequences per pass\./)).toBeTruthy();
+  expect(screen.getByText(/more room, not more speed/)).toBeTruthy();
+  fireEvent.change(reads, { target: { value: '128' } });
+  await waitFor(() => expect(asked(planned)).toMatchObject({ ctx_len: 128 }));
 });
 
 it('says when the time is a guess and points to the speed test', async () => {

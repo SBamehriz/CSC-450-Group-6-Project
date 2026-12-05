@@ -4,6 +4,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from forge.placement import hop
 from forge.train.presets import ModelConfig
 
 
@@ -62,6 +63,18 @@ class Block(nn.Module):
 class GPT(nn.Module):
     # forward enters autocast itself, since DataParallel runs replicas in other threads
     autocast_dtype: torch.dtype | None = None
+    # the card of each block, for a model too big for one card
+    homes: list[torch.device] | None = None
+    through_memory = False
+
+    def spread(self, cards: list[int], through_memory: bool) -> None:
+        """Put each block on its card. The embeddings and the head stay with the first block."""
+        self.homes = [torch.device(f"cuda:{card}") for card in cards]
+        self.through_memory = through_memory
+        for part in (self.token_emb, self.pos_emb, self.drop, self.norm_final, self.lm_head):
+            part.to(self.homes[0])
+        for block, home in zip(self.blocks, self.homes, strict=True):
+            block.to(home)
 
     def __init__(self, config: ModelConfig) -> None:
         super().__init__()
@@ -110,11 +123,20 @@ class GPT(nn.Module):
         _, seq_len = idx.shape
         if seq_len > self.config.ctx_len:
             raise ValueError(f"sequence of {seq_len} is longer than ctx_len {self.config.ctx_len}")
+        homes = self.homes
+        if homes:
+            # the text and its targets go to the card of the first block, by main memory
+            idx = hop(idx, homes[0], True)
+            targets = None if targets is None else hop(targets, homes[0], True)
 
         positions = torch.arange(seq_len, device=idx.device)
         x = self.drop(self.token_emb(idx) + self.pos_emb(positions))
-        for block in self.blocks:
+        for index, block in enumerate(self.blocks):
+            if homes:
+                x = hop(x, homes[index], self.through_memory)
             x = block(x)
+        if homes:
+            x = hop(x, homes[0], self.through_memory)
         x = self.norm_final(x)
 
         if targets is None:

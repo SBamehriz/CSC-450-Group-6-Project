@@ -1,22 +1,31 @@
+import csv
+import io
+import math
 import uuid
+from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from forge import harness
+from forge import exams, harness
 from forge.db import get_session
 from forge.errors import ApiError
 from forge.jobs_api import queue_task
 from forge.measuring import pick_checkpoint
 from forge.models import BpbEvaluation, Checkpoint, Dataset, Job, Model, PromptSet, Run
 from forge.schemas import (
+    BenchmarkAnswer,
+    BenchmarkAnswersOut,
     BenchmarkCreate,
+    BenchmarkFound,
     BenchmarkInfo,
+    BenchmarkPairsOut,
     BenchmarkPlanOut,
     BenchmarkRefusal,
     BenchmarkResult,
     BenchmarkScore,
+    BenchmarkSearchOut,
     CompareModel,
     CompareOut,
     JobOut,
@@ -59,6 +68,8 @@ def benchmark_plan(model_id: uuid.UUID, session: Session = Depends(get_session))
                 parts=b.parts,
                 quick=b.quick,
                 locked=b.locked,
+                cost=b.cost,
+                judged=_judged(b.task),
             )
             for b in allowed
         ],
@@ -68,10 +79,14 @@ def benchmark_plan(model_id: uuid.UUID, session: Session = Depends(get_session))
     )
 
 
+def _judged(task: str) -> bool:
+    return (exams.read(task) or {}).get("kind") == "judged"
+
+
 @router.post("/benchmarks", response_model=JobOut, status_code=202)
 def start_benchmark(payload: BenchmarkCreate, session: Session = Depends(get_session)) -> JobOut:
     model = _model(session, payload.model_id)
-    unknown = [task for task in payload.tasks or [] if task not in harness.BY_TASK]
+    unknown = [task for task in payload.tasks or [] if harness.find(task) is None]
     if unknown:
         raise ApiError(422, "unknown_benchmark", f"There is no benchmark called {unknown[0]!r}.")
     allowed, refused = harness.plan(model.param_count, payload.tasks)
@@ -81,6 +96,21 @@ def start_benchmark(payload: BenchmarkCreate, session: Session = Depends(get_ses
         raise ApiError(422, "not_chat", f"{model.name} has no chat layout to use.")
     if not payload.fetch_only:
         _measurable(session, model)
+        needs_marker = [b.name for b in allowed if _judged(b.task)]
+        if needs_marker and payload.marker_id is None:
+            message = f"Choose a marker model: {needs_marker[0]} is marked with a guide."
+            raise ApiError(422, "no_marker", message)
+        if needs_marker and payload.marker_id:
+            marker = _model(session, payload.marker_id)
+            _measurable(session, marker)
+            if marker.param_count < harness.ABOUT_A_BILLION:
+                # a 135 million parameter marker said yes to every answer, even nonsense
+                raise ApiError(
+                    422,
+                    "weak_marker",
+                    f"{marker.name} is too small to mark answers: a marker needs about 1 billion "
+                    "parameters, and smaller ones say yes to everything.",
+                )
     return queue_task(
         session,
         "benchmark",
@@ -93,6 +123,7 @@ def start_benchmark(payload: BenchmarkCreate, session: Session = Depends(get_ses
             "fewshot": payload.fewshot,
             "chat": payload.chat,
             "fetch_only": payload.fetch_only,
+            "marker_id": str(payload.marker_id) if payload.marker_id else None,
             "target_name": f"Benchmarks, {model.name}",
         },
     )
@@ -158,31 +189,149 @@ def _pace(session: Session, model_id: uuid.UUID) -> float | None:
     return min((pace for pace in paces if pace), default=None)
 
 
+def _kept(runs: list[Job]) -> list[dict]:
+    """Each benchmark's newest score, from the save point of the newest run only."""
+    checkpoint = runs[0].result.get("checkpoint_id")
+    scores: dict[str, dict] = {}
+    for job in runs:
+        if job.result.get("checkpoint_id") != checkpoint:
+            continue
+        came_from = {
+            "limit": job.result.get("limit"),
+            "job_id": str(job.id),
+            "harness_version": job.result.get("harness_version"),
+            "finished_at": job.completed_at,
+        }
+        for row in job.result.get("scores", []):
+            scores.setdefault(row["task"], came_from | row)
+    order = {one.task: place for place, one in enumerate(harness.BENCHMARKS)}
+    return sorted(scores.values(), key=lambda row: order.get(row["task"], len(order)))
+
+
 def _benchmark(session: Session, model_id: uuid.UUID) -> BenchmarkResult | None:
     runs = _runs(session, model_id)
     if not runs:
         return None
     newest = runs[0].result
     checkpoint = newest.get("checkpoint_id")
-    # keep each benchmark's newest score, from the same save point only
-    scores: dict[str, dict] = {}
-    for job in runs:
-        if job.result.get("checkpoint_id") != checkpoint:
-            continue
-        for row in job.result.get("scores", []):
-            scores.setdefault(row["task"], {"limit": job.result.get("limit"), **row})
-    order = {one.task: place for place, one in enumerate(harness.BENCHMARKS)}
     return BenchmarkResult(
         job_id=runs[0].id,
         finished_at=runs[0].completed_at,
         checkpoint_id=uuid.UUID(checkpoint) if checkpoint else None,
         limit=newest.get("limit"),
         harness_version=newest.get("harness_version"),
-        scores=[
-            BenchmarkScore(**row)
-            for row in sorted(scores.values(), key=lambda row: order.get(row["task"], len(order)))
-        ],
+        scores=[BenchmarkScore(**row) for row in _kept(runs)],
         refused=newest.get("refused", []),
+        failed=newest.get("failed", []),
+        stopped=bool(newest.get("stopped")),
+    )
+
+
+@router.get("/benchmarks/search", response_model=BenchmarkSearchOut)
+def search_benchmarks(q: str = Query(min_length=2, max_length=60)) -> BenchmarkSearchOut:
+    known = harness.known_tasks()
+    if known is None:
+        return BenchmarkSearchOut(ready=False, results=[])
+    wanted = q.strip().lower()
+    names = [name for name in known if wanted in name.lower() and name not in harness.BY_TASK]
+    names.sort(key=lambda name: (not name.lower().startswith(wanted), len(name), name))
+    return BenchmarkSearchOut(
+        ready=True,
+        results=[
+            BenchmarkFound(
+                task=name, marking=known[name]["marking"], runnable=harness.find(name) is not None
+            )
+            for name in names[:40]
+        ],
+    )
+
+
+@router.post("/benchmarks/index", response_model=JobOut, status_code=202)
+def list_harness_benchmarks(session: Session = Depends(get_session)) -> JobOut:
+    return queue_task(
+        session, "benchmark", {"index_only": True, "target_name": "The harness's benchmark list"}
+    )
+
+
+def _answers(job_id: uuid.UUID, task: str) -> list[dict]:
+    rows = harness.read_answers(job_id, task)
+    if rows is None:
+        raise ApiError(404, "not_found", "The answers of this run were not kept.")
+    return rows
+
+
+@router.get("/benchmarks/answers", response_model=BenchmarkAnswersOut)
+def benchmark_answers(
+    job_id: uuid.UUID,
+    task: str,
+    show: Literal["wrong", "right", "all"] = "wrong",
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=20, ge=1, le=200),
+) -> BenchmarkAnswersOut:
+    rows = _answers(job_id, task)
+    right = sum(1 for row in rows if row["right"])
+    if show != "all":
+        rows = [row for row in rows if bool(row["right"]) == (show == "right")]
+    shown = [BenchmarkAnswer(**row) for row in rows[offset : offset + limit]]
+    return BenchmarkAnswersOut(total=len(rows), right=right, rows=shown)
+
+
+@router.get("/benchmarks/pairs", response_model=BenchmarkPairsOut)
+def benchmark_pairs(task: str, first: uuid.UUID, second: uuid.UUID) -> BenchmarkPairsOut:
+    marks = [
+        {(row["part"], row["id"]): bool(row["right"]) for row in _answers(job_id, task)}
+        for job_id in (first, second)
+    ]
+    counts = {(True, True): 0, (True, False): 0, (False, True): 0, (False, False): 0}
+    for question in marks[0].keys() & marks[1].keys():
+        counts[marks[0][question], marks[1][question]] += 1
+    # only the questions they disagree on say which is better: is that split more than a coin's?
+    apart = counts[True, False] + counts[False, True]
+    fewer = min(counts[True, False], counts[False, True])
+    luck = sum(math.comb(apart, k) for k in range(fewer + 1)) * 2 / 2**apart if apart else 1.0
+    return BenchmarkPairsOut(
+        both=counts[True, True],
+        only_first=counts[True, False],
+        only_second=counts[False, True],
+        neither=counts[False, False],
+        clear=luck < 0.05,
+    )
+
+
+EXPORTED = (
+    "name",
+    "task",
+    "metric",
+    "score",
+    "low",
+    "high",
+    "chance",
+    "questions",
+    "limit",
+    "fewshot",
+    "chat",
+    "half",
+    "cut",
+    "edition",
+    "harness_version",
+    "finished_at",
+    "job_id",
+)
+
+
+@router.get("/benchmarks/export")
+def export_benchmarks(model_id: uuid.UUID, session: Session = Depends(get_session)) -> Response:
+    model = _model(session, model_id)
+    runs = _runs(session, model_id)
+    out = io.StringIO()
+    table = csv.DictWriter(out, EXPORTED, extrasaction="ignore", lineterminator="\n")
+    table.writeheader()
+    table.writerows(_kept(runs) if runs else [])
+    safe = "".join(letter if letter.isalnum() or letter in "-_" else "_" for letter in model.name)
+    return Response(
+        out.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="benchmarks-{safe}.csv"'},
     )
 
 

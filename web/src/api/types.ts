@@ -1108,6 +1108,91 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/benchmarks/search': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Search Benchmarks */
+    get: operations['search_benchmarks_api_benchmarks_search_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/benchmarks/index': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** List Harness Benchmarks */
+    post: operations['list_harness_benchmarks_api_benchmarks_index_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/benchmarks/answers': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Benchmark Answers */
+    get: operations['benchmark_answers_api_benchmarks_answers_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/benchmarks/pairs': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Benchmark Pairs */
+    get: operations['benchmark_pairs_api_benchmarks_pairs_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/benchmarks/export': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Export Benchmarks */
+    get: operations['export_benchmarks_api_benchmarks_export_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/compare': {
     parameters: {
       query?: never;
@@ -1120,6 +1205,41 @@ export interface paths {
     put?: never;
     post?: never;
     delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/exams': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** List Exams */
+    get: operations['list_exams_api_exams_get'];
+    put?: never;
+    /** Add Exam */
+    post: operations['add_exam_api_exams_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/exams/{task}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /** Delete Exam */
+    delete: operations['delete_exam_api_exams__task__delete'];
     options?: never;
     head?: never;
     patch?: never;
@@ -1203,6 +1323,34 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
   schemas: {
+    /** BenchmarkAnswer */
+    BenchmarkAnswer: {
+      /** Part */
+      part: string;
+      /** Id */
+      id: number | string | null;
+      /** Question */
+      question: string;
+      /** Choices */
+      choices: string[] | null;
+      /** Picked */
+      picked: number | null;
+      /** Written */
+      written: string | null;
+      /** Target */
+      target: string;
+      /** Right */
+      right: boolean | null;
+    };
+    /** BenchmarkAnswersOut */
+    BenchmarkAnswersOut: {
+      /** Total */
+      total: number;
+      /** Right */
+      right: number;
+      /** Rows */
+      rows: components['schemas']['BenchmarkAnswer'][];
+    };
     /** BenchmarkCreate */
     BenchmarkCreate: {
       /**
@@ -1234,6 +1382,17 @@ export interface components {
        * @default false
        */
       fetch_only: boolean;
+      /** Marker Id */
+      marker_id?: string | null;
+    };
+    /** BenchmarkFound */
+    BenchmarkFound: {
+      /** Task */
+      task: string;
+      /** Marking */
+      marking: string | null;
+      /** Runnable */
+      runnable: boolean;
     };
     /** BenchmarkInfo */
     BenchmarkInfo: {
@@ -1253,6 +1412,26 @@ export interface components {
       quick: boolean;
       /** Locked */
       locked: boolean;
+      /** Cost */
+      cost: number;
+      /**
+       * Judged
+       * @default false
+       */
+      judged: boolean;
+    };
+    /** BenchmarkPairsOut */
+    BenchmarkPairsOut: {
+      /** Both */
+      both: number;
+      /** Only First */
+      only_first: number;
+      /** Only Second */
+      only_second: number;
+      /** Neither */
+      neither: number;
+      /** Clear */
+      clear: boolean;
     };
     /** BenchmarkPlanOut */
     BenchmarkPlanOut: {
@@ -1295,6 +1474,16 @@ export interface components {
       scores: components['schemas']['BenchmarkScore'][];
       /** Refused */
       refused: components['schemas']['BenchmarkRefusal'][];
+      /**
+       * Failed
+       * @default []
+       */
+      failed: components['schemas']['BenchmarkRefusal'][];
+      /**
+       * Stopped
+       * @default false
+       */
+      stopped: boolean;
     };
     /** BenchmarkScore */
     BenchmarkScore: {
@@ -1316,8 +1505,24 @@ export interface components {
       questions?: number | null;
       /** Limit */
       limit?: number | null;
+      /** Job Id */
+      job_id?: string | null;
       /** Note */
       note?: string | null;
+    };
+    /** BenchmarkSearchOut */
+    BenchmarkSearchOut: {
+      /** Ready */
+      ready: boolean;
+      /** Results */
+      results: components['schemas']['BenchmarkFound'][];
+    };
+    /** Body_add_exam_api_exams_post */
+    Body_add_exam_api_exams_post: {
+      /** Name */
+      name: string;
+      /** File */
+      file: string;
     };
     /** Body_upload_documents_api_buckets__bucket_id__documents_post */
     Body_upload_documents_api_buckets__bucket_id__documents_post: {
@@ -1987,6 +2192,27 @@ export interface components {
        */
       created_at: string;
     };
+    /** ExamOut */
+    ExamOut: {
+      /** Task */
+      task: string;
+      /** Name */
+      name: string;
+      /**
+       * Kind
+       * @enum {string}
+       */
+      kind: 'choices' | 'written' | 'judged';
+      /** Questions */
+      questions: number;
+      /** Chance */
+      chance: number;
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string;
+    };
     /** GpuCard */
     GpuCard: {
       /** Index */
@@ -2423,6 +2649,11 @@ export interface components {
       sequences_per_pass: number;
       /** Fits */
       fits: boolean | null;
+      /**
+       * Spread
+       * @default false
+       */
+      spread: boolean;
     };
     /** PlanMethod */
     PlanMethod: {
@@ -3061,6 +3292,8 @@ export interface components {
        * @enum {string}
        */
       method: 'full' | 'lora' | 'qlora';
+      /** Window */
+      window?: number | null;
       /**
        * Dropout
        * @default 0
@@ -5674,6 +5907,156 @@ export interface operations {
       };
     };
   };
+  search_benchmarks_api_benchmarks_search_get: {
+    parameters: {
+      query: {
+        q: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BenchmarkSearchOut'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  list_harness_benchmarks_api_benchmarks_index_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['JobOut'];
+        };
+      };
+    };
+  };
+  benchmark_answers_api_benchmarks_answers_get: {
+    parameters: {
+      query: {
+        job_id: string;
+        task: string;
+        show?: 'wrong' | 'right' | 'all';
+        offset?: number;
+        limit?: number;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BenchmarkAnswersOut'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  benchmark_pairs_api_benchmarks_pairs_get: {
+    parameters: {
+      query: {
+        task: string;
+        first: string;
+        second: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BenchmarkPairsOut'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  export_benchmarks_api_benchmarks_export_get: {
+    parameters: {
+      query: {
+        model_id: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': unknown;
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
   compare_api_compare_get: {
     parameters: {
       query: {
@@ -5693,6 +6076,88 @@ export interface operations {
         content: {
           'application/json': components['schemas']['CompareOut'];
         };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  list_exams_api_exams_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ExamOut'][];
+        };
+      };
+    };
+  };
+  add_exam_api_exams_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'multipart/form-data': components['schemas']['Body_add_exam_api_exams_post'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ExamOut'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  delete_exam_api_exams__task__delete: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        task: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
       };
       /** @description Validation Error */
       422: {

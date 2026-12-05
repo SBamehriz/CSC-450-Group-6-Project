@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from forge.db import get_engine
 from forge.jobs import JobFailed
 from forge.models import Checkpoint, Model
+from forge.placement import Place, hop
 from forge.train.presets import LORA_ALPHA, LORA_RANK
 
 
@@ -40,7 +41,7 @@ def base(session: Session, config: dict, name: str) -> tuple[Model, Checkpoint |
     return row, start
 
 
-def _wrapped(model, config: dict, dropout: float):
+def _wrapped(model, config: dict, dropout: float, own_kind: bool = True):
     peft = _peft()
     return peft.get_peft_model(
         model,
@@ -51,15 +52,22 @@ def _wrapped(model, config: dict, dropout: float):
             target_modules="all-linear",
             task_type="CAUSAL_LM",
         ),
+        # while learning the added weights keep four bytes each, whatever the model keeps
+        autocast_adapter_dtype=own_kind,
     )
 
 
-def merged(model, config: dict, added: dict):
-    tuned = _wrapped(model, config, 0.0)
+def attached(model, config: dict, added: dict):
+    """The model with a LoRA model's added weights kept beside it, in the model's own kind."""
+    tuned = _wrapped(model, config, 0.0, own_kind=False)
     result = _peft().set_peft_model_state_dict(tuned, added)
     if result.unexpected_keys:
         raise JobFailed("These LoRA weights do not match the model they were made for.")
-    return tuned.merge_and_unload()
+    return tuned
+
+
+def merged(model, config: dict, added: dict):
+    return attached(model, config, added).merge_and_unload()
 
 
 class Tuned(torch.nn.Module):
@@ -68,15 +76,19 @@ class Tuned(torch.nn.Module):
     def __init__(self, model) -> None:
         super().__init__()
         self.model = model
+        # where the text goes in
+        self.entry = next(model.parameters()).device
 
     def forward(
         self, idx: torch.Tensor, targets: torch.Tensor | None = None
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        logits = self.model(input_ids=idx).logits
+        logits = self.model(input_ids=hop(idx, self.entry, True)).logits
         if targets is None:
             return logits[:, -1:, :], None
         loss = F.cross_entropy(
-            logits.reshape(-1, logits.size(-1)).float(), targets.reshape(-1), ignore_index=-1
+            logits.reshape(-1, logits.size(-1)).float(),
+            hop(targets, logits.device, True).reshape(-1),
+            ignore_index=-1,
         )
         return logits, loss
 
@@ -95,18 +107,17 @@ class Tuned(torch.nn.Module):
         return torch.optim.AdamW(learning, lr=lr, betas=betas, weight_decay=weight_decay)
 
 
-def tuned(config: dict, name: str, dropout: float, device: str, compute) -> Tuned:
+def tuned(config: dict, name: str, dropout: float, spot: Place | None, compute) -> Tuned:
+    """The model a LoRA or QLoRA run trains, held the way it was placed on the cards."""
     from forge.measuring import weights
 
     peft = _peft()
     four_bit = config.get("method") == "qlora"
-    if four_bit and device != "cuda":
+    if four_bit and spot is None:
         raise JobFailed("QLoRA needs an NVIDIA graphics card. Choose LoRA instead.")
     with Session(get_engine()) as session:
         source, start = base(session, config, name)
-        model: Any = weights(source, start, four_bit, compute)
+        model: Any = weights(source, start, spot, compute)
     if four_bit:
         model = peft.prepare_model_for_kbit_training(model)
-    else:
-        model.to(device)
     return Tuned(_wrapped(model, config, dropout))

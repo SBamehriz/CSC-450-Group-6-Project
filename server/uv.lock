@@ -961,12 +961,15 @@ dependencies = [
 [package.optional-dependencies]
 bench = [
     { name = "accelerate" },
+    { name = "immutabledict" },
+    { name = "langdetect" },
     { name = "lm-eval" },
 ]
 converter = [
     { name = "docling" },
 ]
 hub = [
+    { name = "accelerate" },
     { name = "huggingface-hub" },
     { name = "safetensors" },
     { name = "transformers" },
@@ -1000,12 +1003,15 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "accelerate", marker = "extra == 'bench'", specifier = ">=0.26" },
+    { name = "accelerate", marker = "extra == 'hub'", specifier = ">=0.26" },
     { name = "alembic", specifier = ">=1.13" },
     { name = "bitsandbytes", marker = "sys_platform != 'darwin' and extra == 'lora'", specifier = ">=0.43" },
     { name = "docling", marker = "extra == 'converter'", specifier = ">=2.126.0" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "filelock", specifier = ">=3.13,<4" },
     { name = "huggingface-hub", marker = "extra == 'hub'", specifier = ">=0.25" },
+    { name = "immutabledict", marker = "extra == 'bench'", specifier = ">=4" },
+    { name = "langdetect", marker = "extra == 'bench'", specifier = ">=1.0.9" },
     { name = "lm-eval", marker = "extra == 'bench'", specifier = ">=0.4.13" },
     { name = "numpy", marker = "extra == 'train'", specifier = ">=1.26" },
     { name = "peft", marker = "extra == 'lora'", specifier = ">=0.13" },
@@ -1366,6 +1372,15 @@ wheels = [
 ]
 
 [[package]]
+name = "immutabledict"
+version = "4.3.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/1d/e6/718471048fea0366c3e3d1df3acfd914ca66d571cdffcf6d37bbcd725708/immutabledict-4.3.1.tar.gz", hash = "sha256:f844a669106cfdc73f47b1a9da003782fb17dc955a54c80972e0d93d1c63c514", size = 7806, upload-time = "2026-02-15T10:32:34.668Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a3/ce/f9018bf69ae91b273b6391a095e7c93fa5e1617f25b6ba81ad4b20c9df10/immutabledict-4.3.1-py3-none-any.whl", hash = "sha256:c9facdc0ff30fdb8e35bd16532026cac472a549e182c94fa201b51b25e4bf7bf", size = 5000, upload-time = "2026-02-15T10:32:33.672Z" },
+]
+
+[[package]]
 name = "iniconfig"
 version = "2.3.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1454,6 +1469,15 @@ sdist = { url = "https://files.pythonhosted.org/packages/a9/75/f9edc5d7294501931
 wheels = [
     { url = "https://files.pythonhosted.org/packages/dd/c1/d10b371bcba7abce05e2b33910e39c33cfa496a53f13640b7b8e10bb4d2b/langcodes-3.5.1-py3-none-any.whl", hash = "sha256:b6a9c25c603804e2d169165091d0cdb23934610524a21d226e4f463e8e958a72", size = 183050, upload-time = "2025-12-02T16:21:59.954Z" },
 ]
+
+[[package]]
+name = "langdetect"
+version = "1.0.9"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "six" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/0e/72/a3add0e4eec4eb9e2569554f7c70f4a3c27712f40e3284d483e88094cc0e/langdetect-1.0.9.tar.gz", hash = "sha256:cbc1fef89f8d062739774bd51eda3da3274006b3661d199c2655f6b3f6d605a0", size = 981474, upload-time = "2021-05-07T07:54:13.562Z" }
 
 [[package]]
 name = "latex2mathml"

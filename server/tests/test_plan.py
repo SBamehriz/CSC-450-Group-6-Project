@@ -28,6 +28,8 @@ def computer(monkeypatch):
         monkeypatch.setattr(gpu, "read", lambda: reading)
 
     use()
+    # the tests plan big models, whatever disk this computer has
+    monkeypatch.setattr(planner, "disk_free", lambda: 10**15)
     return use
 
 
@@ -352,7 +354,8 @@ def test_the_way_to_fine_tune_follows_the_free_memory(db, text, computer, make_r
     by_way = {way.method: way for way in tight.methods}
     assert by_way["full"].fits is False and by_way["lora"].fits
 
-    tiny = ask_with(lora / GB / 0.9 * 0.8)
+    qlora = planner._need(shape, size, "qlora")(1)
+    tiny = ask_with((lora + qlora) / 2 / GB / 0.9)
     assert tiny.suggested == "qlora" and tiny.blockers == []
 
     forced = ask_with((full + lora) / 2 / GB / 0.9, method="full")
@@ -375,6 +378,64 @@ def test_lora_says_what_is_missing(db, text, computer, make_run, monkeypatch):
     db.commit()
     out = ask(db, bucket_id=bucket.id, base_model_id=base.id)
     assert any("is a LoRA model" in line for line in out.blockers)
+
+
+def test_a_model_too_big_for_one_card_is_planned_over_all_of_them(db, computer):
+    computer(card(70), card(70))
+    out = ask(db, parameters=5_000_000_000)
+    assert out.memory.spread and out.memory.cards == 2 and out.memory.fits
+    assert out.blockers == [] and "one after another" in out.why["memory"]
+    assert out.memory.free_bytes == 140 * GB
+    # a copy on each card is faster, so a model that fits on one is not spread
+    small = ask(db, parameters=100_000_000)
+    assert not small.memory.spread and small.memory.cards == 2 and "memory" not in small.why
+    # a copy on each card is what adds speed; a spread model is as fast as on one card
+    computer(card(70))
+    alone = ask(db, parameters=100_000_000)
+    assert (small.time.tokens_per_sec or 0) > (alone.time.tokens_per_sec or 0)
+    one_big = ask(db, parameters=3_000_000_000).time.tokens_per_sec
+    computer(card(40), card(40))
+    spread = ask(db, parameters=3_000_000_000)
+    assert spread.memory.spread and spread.time.tokens_per_sec == one_big
+    computer(card(70), card(70))
+    huge = ask(db, parameters=20_000_000_000)
+    assert huge.memory.fits is False
+    assert any("the 2 graphics cards have" in line for line in huge.blockers)
+
+
+def test_any_size_can_be_planned_when_the_hardware_holds_it(db, computer):
+    computer(*[card(80)] * 64)
+    out = ask(db, parameters=200_000_000_000)
+    assert abs(out.parameters / 200e9 - 1) < 0.05
+    assert out.memory.spread and out.memory.cards == 64 and out.blockers == []
+    # a trillion weights is a shape like any other, it only needs more cards than these
+    most = ask(db, parameters=1_000_000_000_000)
+    assert abs(most.parameters / 1e12 - 1) < 0.05 and most.memory.fits is False
+
+
+def test_lora_reads_a_window_you_choose(db, text, computer, make_run, monkeypatch):
+    monkeypatch.setattr(planner, "find_spec", lambda name: object())
+    computer(card(70))
+    bucket = text(1_000_000, kind="chat")
+    base = trained(db, make_run, **BIG)
+    whole = ask(db, bucket_id=bucket.id, base_model_id=base.id, method="lora")
+    assert whole.shape.ctx_len == 1024 and "less memory" in whole.why["ctx_len"]
+    short = ask(db, bucket_id=bucket.id, base_model_id=base.id, method="lora", ctx_len=256)
+    assert short.shape.ctx_len == 256 and short.why["ctx_len"] == "You chose this."
+    least = {out.shape.ctx_len: out.methods[1].needed_bytes for out in (whole, short)}
+    assert short.memory.sequences_per_pass >= whole.memory.sequences_per_pass
+    assert least[256] <= least[1024]
+    # changing every weight keeps the model's own window
+    full = ask(db, bucket_id=bucket.id, base_model_id=base.id, method="full", ctx_len=256)
+    assert full.shape.ctx_len == 1024
+
+
+def test_too_little_disk_for_the_save_points_is_said_before_the_run(db, computer, monkeypatch):
+    monkeypatch.setattr(planner, "disk_free", lambda: 10**9)
+    out = ask(db, parameters=1_000_000_000)
+    assert any("save points need about 36.0 GB of disk" in line for line in out.warnings)
+    monkeypatch.setattr(planner, "disk_free", lambda: 10**12)
+    assert not any("disk" in line for line in ask(db, parameters=1_000_000_000).warnings)
 
 
 def test_an_empty_collection_and_missing_torch_are_blockers(db, text, computer):

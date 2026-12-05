@@ -31,6 +31,7 @@ export default function ComputerPage() {
 
       <AppearanceCard />
       <DeleteAllChatsCard />
+      <DeleteAllDataCard />
 
       <Card>
         <CardHead
@@ -122,7 +123,7 @@ function DeleteAllChatsCard(): import('react').JSX.Element {
               setShowConfirmation(true);
             }}
           >
-            Delete All Chats
+            Delete all chats
           </button>
         ) : (
           <>
@@ -162,6 +163,108 @@ function DeleteAllChatsCard(): import('react').JSX.Element {
         )}
 
         {message && <p role="status">{message}</p>}
+      </div>
+    </Card>
+  );
+}
+
+// every collection, one at a time, with the same checks as deleting one
+function DeleteAllDataCard() {
+  const queryClient = useQueryClient();
+  const [typed, setTyped] = useState('');
+  const [asking, setAsking] = useState(false);
+  const remove = useMutation({
+    mutationFn: async () => {
+      const { items } = await api.listBuckets();
+      const kept: string[] = [];
+      for (const bucket of items) {
+        try {
+          const summary = await api.bucketDeletionSummary(bucket.id);
+          await api.deleteBucket(bucket.id, { confirm: true, scopeToken: summary.scope_token });
+        } catch (problem) {
+          kept.push(
+            `${bucket.name}: ${problem instanceof Error ? problem.message : 'not deleted'}`,
+          );
+        }
+      }
+      return { gone: items.length - kept.length, kept };
+    },
+    onSettled: () => {
+      setTyped('');
+      setAsking(false);
+      void queryClient.invalidateQueries();
+    },
+  });
+
+  return (
+    <Card>
+      <CardHead title="Delete all data" />
+      <div className="card-body stack">
+        <p className="muted">
+          Remove every collection and its documents. Your models, runs and chats stay.
+        </p>
+        {!asking ? (
+          <div>
+            <button
+              type="button"
+              className="btn"
+              disabled={remove.isPending}
+              onClick={() => {
+                remove.reset();
+                setAsking(true);
+              }}
+            >
+              Delete all data
+            </button>
+          </div>
+        ) : (
+          <>
+            <label className="field">
+              <span className="label">Type Delete to confirm</span>
+              <input
+                className="input"
+                aria-label="Type Delete to delete all data"
+                value={typed}
+                onChange={(event) => setTyped(event.target.value)}
+                placeholder="Delete"
+              />
+            </label>
+            <div className="actions">
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={typed !== 'Delete' || remove.isPending}
+                onClick={() => remove.mutate()}
+              >
+                {remove.isPending ? 'Deleting…' : 'Delete every collection'}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={remove.isPending}
+                onClick={() => {
+                  setAsking(false);
+                  setTyped('');
+                }}
+              >
+                Keep them
+              </button>
+            </div>
+          </>
+        )}
+        {remove.error ? <Notice tone="bad">{remove.error.message}</Notice> : null}
+        {remove.data ? (
+          <>
+            <p role="status">
+              {remove.data.gone === 1
+                ? '1 collection deleted.'
+                : `${remove.data.gone} collections deleted.`}
+            </p>
+            {remove.data.kept.length ? (
+              <Notice tone="warn">Still here: {remove.data.kept.join(' ')}</Notice>
+            ) : null}
+          </>
+        ) : null}
       </div>
     </Card>
   );

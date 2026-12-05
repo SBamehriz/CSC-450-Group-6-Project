@@ -6,7 +6,8 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import aclosing
 from dataclasses import dataclass, field
 
 import anyio
@@ -20,7 +21,7 @@ from forge import measuring
 from forge.db import get_engine
 from forge.gpu import free_gpu_memory
 from forge.jobs import JobFailed
-from forge.models import Job, Model
+from forge.models import Job
 from forge.schemas import ChatRequest
 
 router = APIRouter(tags=["chat"])
@@ -55,11 +56,6 @@ def _slot(model_id: uuid.UUID) -> Slot:
         best = measuring.pick_checkpoint(session, model_id)
         # a training run needs the whole graphics card, so chat uses the processor
         training = _training(session)
-        row = session.get(Model, model_id)
-        # float32 weights plus room to run, against what the card has free
-        room = measuring.card_room()
-        needed = row.param_count * 4 * measuring.RUN_OVERHEAD if row else 0
-        big = room is not None and needed > room
     with _slots_lock:
         slot = _slots.get(model_id)
         same = slot is not None and slot.loaded.checkpoint_id == (best.id if best else None)
@@ -70,7 +66,8 @@ def _slot(model_id: uuid.UUID) -> Slot:
         while len(_slots) >= KEEP:
             _slots.popitem(last=False)
         _free()
-        slot = Slot(measuring.load(model_id, None, "cpu" if training or big else "auto"))
+        # a model too big for one card is spread, packed, or left in main memory by load
+        slot = Slot(measuring.load(model_id, None, "cpu" if training else "auto"))
         _slots[model_id] = slot
         return slot
 
@@ -128,6 +125,24 @@ def _write(
         streamer.end()
 
 
+async def pieces(
+    slot: Slot, payload: ChatRequest, ids: list[int], room: int, streamer, stop, made: dict
+) -> AsyncGenerator[str, None]:
+    writer = threading.Thread(
+        target=_write, args=(slot, payload, ids, room, streamer, stop, made), daemon=True
+    )
+    writer.start()
+    try:
+        while (text := await asyncio.to_thread(next, streamer, None)) is not None:
+            if text:
+                yield text
+    finally:
+        # done, or the client went away: either way the model is free after this piece
+        stop.set()
+        with anyio.CancelScope(shield=True):
+            await asyncio.to_thread(writer.join)
+
+
 async def _answer(payload: ChatRequest, stop: threading.Event) -> AsyncIterator[str]:
     began = time.perf_counter()
     try:
@@ -145,19 +160,9 @@ async def _answer(payload: ChatRequest, stop: threading.Event) -> AsyncIterator[
         return
     streamer = TextIteratorStreamer(loaded.tokenizer, skip_prompt=True, skip_special_tokens=True)
     made: dict = {}
-    writer = threading.Thread(
-        target=_write, args=(slot, payload, ids, room, streamer, stop, made), daemon=True
-    )
-    writer.start()
-    try:
-        while (text := await asyncio.to_thread(next, streamer, None)) is not None:
-            if text:
-                yield _event({"text": text})
-    finally:
-        # done, or the client went away: either way the model is free after this piece
-        stop.set()
-        with anyio.CancelScope(shield=True):
-            await asyncio.to_thread(writer.join)
+    async with aclosing(pieces(slot, payload, ids, room, streamer, stop, made)) as texts:
+        async for text in texts:
+            yield _event({"text": text})
     if "error" in made:
         yield _event({"error": _problem(made["error"])})
         return
@@ -169,6 +174,7 @@ async def _answer(payload: ChatRequest, stop: threading.Event) -> AsyncIterator[
             "tokens": len(new) - ended,
             "seconds": round(time.perf_counter() - began, 3),
             "stopped": "end" if ended else "length",
+            "placed": loaded.placed,
         }
     )
 

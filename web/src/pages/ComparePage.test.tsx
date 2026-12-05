@@ -4,7 +4,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import {
   api,
+  ApiError,
+  type BenchmarkAnswers,
   type BenchmarkPlan,
+  type BenchmarkResult,
+  type BenchmarkScore,
   type BpbEvaluation,
   type CompareModel,
   type Dataset,
@@ -75,6 +79,8 @@ const plan = (seconds: number | null = null, chat = false): BenchmarkPlan => ({
       parts: 1,
       quick: true,
       locked: false,
+      cost: 4,
+      judged: false,
     },
     {
       task: 'piqa',
@@ -85,6 +91,8 @@ const plan = (seconds: number | null = null, chat = false): BenchmarkPlan => ({
       parts: 1,
       quick: false,
       locked: true,
+      cost: 2,
+      judged: false,
     },
     {
       task: 'arc_easy',
@@ -95,6 +103,8 @@ const plan = (seconds: number | null = null, chat = false): BenchmarkPlan => ({
       parts: 1,
       quick: true,
       locked: false,
+      cost: 4,
+      judged: false,
     },
   ],
   refused: [
@@ -162,6 +172,8 @@ it('shows each score with its interval and the chance level', async () => {
             },
           ],
           refused: [],
+          failed: [],
+          stopped: false,
         },
       }),
     ],
@@ -206,6 +218,7 @@ it('shows two models answering the same prompts side by side', async () => {
   expect(cells.getByText('is very wide')).toBeTruthy();
   expect(screen.getByText(/Temperature 0.8, top-k 40, up to 16 word pieces, seed 3/)).toBeTruthy();
   expect(screen.getByRole('cell', { name: 'mit' })).toBeTruthy();
+  expect(screen.queryByText('Question by question')).toBeNull();
 
   const ask = vi.spyOn(api, 'comparePrompts').mockResolvedValue({
     id: 'job-3',
@@ -358,6 +371,7 @@ it('ticks the quick look by default and runs only those, 200 questions each', as
       fewshot: null,
       chat: false,
       fetch_only: false,
+      marker_id: null,
     }),
   );
 });
@@ -439,6 +453,8 @@ it('shows bits per byte as a plain number, not a percent', async () => {
         },
       ],
       refused: [],
+      failed: [],
+      stopped: false,
     },
   });
   const row = (await screen.findByRole('cell', { name: 'WikiText' })).closest('tr');
@@ -448,4 +464,349 @@ it('shows bits per byte as a plain number, not a percent', async () => {
   expect(cells.getByText('None')).toBeTruthy();
   expect(cells.getByText('62')).toBeTruthy();
   expect((row as HTMLElement).textContent).not.toContain('%');
+  // no right or wrong to look at for bits per byte
+  expect(screen.queryByRole('button', { name: 'Answers for WikiText' })).toBeNull();
+});
+
+const score = (change: Partial<BenchmarkScore> = {}): BenchmarkScore => ({
+  task: 'hellaswag',
+  name: 'HellaSwag',
+  metric: 'acc_norm',
+  score: 0.31,
+  low: 0.29,
+  high: 0.33,
+  chance: 0.25,
+  questions: 200,
+  limit: 200,
+  job_id: 'job-1',
+  ...change,
+});
+
+const result = (change: Partial<BenchmarkResult> = {}): BenchmarkResult => ({
+  job_id: 'job-1',
+  finished_at: null,
+  checkpoint_id: null,
+  limit: 200,
+  harness_version: 'lm-eval 0.4.13',
+  scores: [score()],
+  refused: [],
+  failed: [],
+  stopped: false,
+  ...change,
+});
+
+const answer = (change: Partial<BenchmarkAnswers['rows'][number]> = {}) => ({
+  part: 'hellaswag',
+  id: 1,
+  question: 'the man then',
+  choices: ['sits down', 'runs off', 'jumps up'],
+  picked: 0,
+  written: null,
+  target: '2',
+  right: false,
+  ...change,
+});
+
+const exam = {
+  task: 'own_my_quiz',
+  name: 'My quiz',
+  kind: 'choices' as const,
+  questions: 3,
+  chance: 0.5,
+  created_at: '2026-11-01T00:00:00Z',
+};
+
+it('adds your own exam, ticks it, and can delete it again', async () => {
+  const withOwn = plan();
+  withOwn.allowed.push({
+    task: exam.task,
+    name: exam.name,
+    chance: 0.5,
+    group: 'Your own',
+    questions: 3,
+    parts: 1,
+    quick: false,
+    locked: false,
+    cost: 2,
+    judged: false,
+  });
+  const plans = vi
+    .spyOn(api, 'benchmarkPlan')
+    .mockResolvedValueOnce(plan())
+    .mockResolvedValue(withOwn);
+  const add = vi.spyOn(api, 'addExam').mockResolvedValue(exam);
+  const remove = vi.spyOn(api, 'deleteExam').mockResolvedValue(undefined);
+  showOne();
+  const file = new File(
+    ['{"question": "Sky?", "choices": ["blue", "red"], "answer": 0}'],
+    'q.jsonl',
+  );
+  fireEvent.change(await screen.findByLabelText('Exam name'), { target: { value: 'My quiz' } });
+  fireEvent.change(screen.getByLabelText('Exam file'), { target: { files: [file] } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+  await waitFor(() => expect(add).toHaveBeenCalledWith('My quiz', file));
+  const box = (await screen.findByRole('checkbox', { name: /My quiz/ })) as HTMLInputElement;
+  expect(box.checked).toBe(true);
+  expect(plans).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole('button', { name: 'Run 3 benchmarks' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Delete My quiz' }));
+  await waitFor(() => expect(remove).toHaveBeenCalledWith('own_my_quiz'));
+  await waitFor(() => expect(plans).toHaveBeenCalledTimes(3));
+});
+
+it('shows what is wrong with an exam file', async () => {
+  vi.spyOn(api, 'addExam').mockRejectedValue(
+    new ApiError(422, 'bad_exam', 'Line 2 has no answer.'),
+  );
+  showOne();
+  fireEvent.change(await screen.findByLabelText('Exam name'), { target: { value: 'Quiz' } });
+  fireEvent.change(screen.getByLabelText('Exam file'), {
+    target: { files: [new File(['{}'], 'q.jsonl')] },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+  expect(await screen.findByText('Line 2 has no answer.')).toBeTruthy();
+});
+
+it('offers to make the full list when it is not on this computer', async () => {
+  const search = vi.spyOn(api, 'searchBenchmarks').mockResolvedValue({ ready: false, results: [] });
+  const make = vi.spyOn(api, 'indexBenchmarks').mockResolvedValue(job('pending'));
+  vi.spyOn(api, 'getJob').mockResolvedValue(job('completed'));
+  showOne();
+  fireEvent.change(await screen.findByLabelText('Find another benchmark'), {
+    target: { value: 'gsm' },
+  });
+  expect(await screen.findByText('The full list is not on this computer yet.')).toBeTruthy();
+  expect(search).toHaveBeenCalledWith('gsm');
+  fireEvent.click(screen.getByRole('button', { name: 'Make the list (a few minutes, once)' }));
+  await waitFor(() => expect(make).toHaveBeenCalled());
+  await waitFor(() => expect(search).toHaveBeenCalledTimes(2));
+});
+
+it('adds a benchmark found in the full list and sends it with the rest', async () => {
+  vi.spyOn(api, 'searchBenchmarks').mockResolvedValue({
+    ready: true,
+    results: [
+      { task: 'gsm8k_cot', marking: 'written answer', runnable: true },
+      { task: 'gsm_all', marking: null, runnable: false },
+    ],
+  });
+  const run = vi.spyOn(api, 'startBenchmark').mockResolvedValue(job('pending'));
+  vi.spyOn(api, 'getJob').mockResolvedValue(job('running'));
+  showOne();
+  fireEvent.change(await screen.findByLabelText('Find another benchmark'), {
+    target: { value: 'gsm' },
+  });
+  expect(await screen.findByText('gsm_all, made of several, pick one of them')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Add gsm8k_cot' }));
+  const box = screen.getByRole('checkbox', { name: /gsm8k_cot/ }) as HTMLInputElement;
+  expect(box.checked).toBe(true);
+  expect(
+    screen.getByText(
+      'About 400 questions, plus 1 of unknown size. Run once to see how long it takes.',
+    ),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Run 3 benchmarks' }));
+  await waitFor(() =>
+    expect(run).toHaveBeenCalledWith(
+      expect.objectContaining({ tasks: ['hellaswag', 'arc_easy', 'gsm8k_cot'] }),
+    ),
+  );
+});
+
+it('ticks only the benchmarks with no score yet', async () => {
+  showOne();
+  await screen.findByRole('button', { name: 'Everything' });
+  expect(screen.queryByRole('button', { name: 'Not scored yet' })).toBeNull();
+  cleanup();
+  showOne({ benchmark: result() });
+  fireEvent.click(await screen.findByRole('button', { name: 'Not scored yet' }));
+  const ticked = (name: RegExp) =>
+    (screen.getByRole('checkbox', { name }) as HTMLInputElement).checked;
+  expect(ticked(/HellaSwag/)).toBe(false);
+  expect(ticked(/PIQA/)).toBe(true);
+  expect(ticked(/ARC Easy/)).toBe(true);
+  expect(screen.getByRole('button', { name: 'Run 2 benchmarks' })).toBeTruthy();
+});
+
+it('stops a running benchmark', async () => {
+  vi.spyOn(api, 'startBenchmark').mockResolvedValue(job('pending'));
+  vi.spyOn(api, 'getJob').mockResolvedValue(job('running'));
+  const stop = vi
+    .spyOn(api, 'changeJob')
+    .mockResolvedValue({ ...job('running'), cancel_requested: true });
+  showOne();
+  fireEvent.click(await screen.findByRole('button', { name: 'Run 2 benchmarks' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Stop' }));
+  await waitFor(() => expect(stop).toHaveBeenCalledWith('job-5', 'cancel'));
+  expect(await screen.findByRole('button', { name: 'Stopping…' })).toBeTruthy();
+});
+
+it('says when a run stopped early and which benchmarks gave no score', async () => {
+  showOne({
+    benchmark: result({
+      stopped: true,
+      failed: [{ task: 'piqa', name: 'PIQA', reason: 'Its questions could not be downloaded.' }],
+    }),
+  });
+  expect(await screen.findByText('Stopped early. The scores so far are kept.')).toBeTruthy();
+  expect(screen.getByText('No score')).toBeTruthy();
+  expect(screen.getByText(/Its questions could not be downloaded/)).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Download scores (CSV)' }).getAttribute('href')).toBe(
+    '/api/benchmarks/export?model_id=ours',
+  );
+});
+
+it('shows the wrong answers to a choices question, and the right ones', async () => {
+  const look = vi
+    .spyOn(api, 'benchmarkAnswers')
+    .mockResolvedValue({ total: 1, right: 150, rows: [answer()] });
+  showOne({ benchmark: result() });
+  fireEvent.click(await screen.findByRole('button', { name: 'Answers for HellaSwag' }));
+  const panel = await screen.findByRole('region', { name: 'Answers: HellaSwag' });
+  expect(await within(panel).findByText('50 wrong of 200')).toBeTruthy();
+  expect(within(panel).getByText('the man then')).toBeTruthy();
+  expect(panel.textContent).toContain('sits down (picked)');
+  expect(panel.textContent).toContain('jumps up (right answer)');
+  expect(look).toHaveBeenCalledWith({
+    jobId: 'job-1',
+    task: 'hellaswag',
+    show: 'wrong',
+    offset: 0,
+    limit: 10,
+  });
+  fireEvent.click(within(panel).getByRole('button', { name: 'Right' }));
+  await waitFor(() =>
+    expect(look).toHaveBeenLastCalledWith(expect.objectContaining({ show: 'right' })),
+  );
+});
+
+it('shows what the model wrote for a written question, and loads more', async () => {
+  const written = (id: number) =>
+    answer({
+      id,
+      question: `Question ${id}`,
+      choices: null,
+      picked: null,
+      written: '5',
+      target: '7',
+    });
+  const look = vi
+    .spyOn(api, 'benchmarkAnswers')
+    .mockResolvedValueOnce({
+      total: 11,
+      right: 189,
+      rows: Array.from({ length: 10 }, (_, at) => written(at)),
+    })
+    .mockResolvedValueOnce({ total: 11, right: 189, rows: [written(10)] });
+  showOne({ benchmark: result({ scores: [score({ task: 'gsm8k', name: 'GSM8K' })] }) });
+  fireEvent.click(await screen.findByRole('button', { name: 'Answers for GSM8K' }));
+  const panel = await screen.findByRole('region', { name: 'Answers: GSM8K' });
+  expect(await within(panel).findByText('Question 0')).toBeTruthy();
+  expect(within(panel).getAllByText('Wrote: 5')).toHaveLength(10);
+  expect(within(panel).getAllByText('Expected: 7')).toHaveLength(10);
+  fireEvent.click(within(panel).getByRole('button', { name: 'Show more' }));
+  expect(await within(panel).findByText('Question 10')).toBeTruthy();
+  expect(look).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 10, limit: 10 }));
+  expect(within(panel).queryByRole('button', { name: 'Show more' })).toBeNull();
+});
+
+it('says when the answers of a run were not kept', async () => {
+  vi.spyOn(api, 'benchmarkAnswers').mockRejectedValue(
+    new ApiError(404, 'not_found', 'No answers.'),
+  );
+  showOne({ benchmark: result() });
+  fireEvent.click(await screen.findByRole('button', { name: 'Answers for HellaSwag' }));
+  expect(await screen.findByText('The answers of this run were not kept.')).toBeTruthy();
+});
+
+function showTwo() {
+  vi.spyOn(api, 'compare').mockResolvedValue({
+    models: [
+      side('ours', { benchmark: result({ scores: [score({ job_id: 'job-a' })] }) }),
+      side('theirs', { benchmark: result({ scores: [score({ job_id: 'job-b' })] }) }),
+    ],
+    prompt_runs: [],
+    loss_same_text: null,
+    bits_same_text: null,
+  });
+  open(<ComparePage />, '/compare?model=ours&with=theirs');
+}
+
+it('compares two models question by question', async () => {
+  const pairs = vi
+    .spyOn(api, 'benchmarkPairs')
+    .mockResolvedValue({ both: 100, only_first: 40, only_second: 10, neither: 50, clear: true });
+  showTwo();
+  expect(await screen.findByText('ours model is ahead by more than luck.')).toBeTruthy();
+  expect(pairs).toHaveBeenCalledWith('hellaswag', 'job-a', 'job-b');
+  expect(screen.getByRole('columnheader', { name: 'Only theirs model' })).toBeTruthy();
+  expect(screen.getByRole('cell', { name: '40' })).toBeTruthy();
+  cleanup();
+  vi.spyOn(api, 'benchmarkPairs').mockResolvedValue({
+    both: 100,
+    only_first: 12,
+    only_second: 10,
+    neither: 50,
+    clear: false,
+  });
+  showTwo();
+  expect(
+    await screen.findByText('No clear difference between the two on this benchmark.'),
+  ).toBeTruthy();
+});
+
+it('asks for a new run when two older runs cannot be compared question by question', async () => {
+  vi.spyOn(api, 'benchmarkPairs').mockRejectedValue(new ApiError(404, 'not_found', 'No answers.'));
+  showTwo();
+  expect(
+    await screen.findByText(
+      'Run this benchmark again on both models to compare question by question.',
+    ),
+  ).toBeTruthy();
+});
+
+it('warns that an imported model may have seen the questions', async () => {
+  showOne({ source: 'hub' });
+  expect(
+    await screen.findByText(/An imported model may have seen these public questions/),
+  ).toBeTruthy();
+  cleanup();
+  showOne();
+  await screen.findByRole('button', { name: 'Everything' });
+  expect(screen.queryByText(/An imported model may have seen/)).toBeNull();
+});
+
+it('asks for a marker model when an exam is marked with a guide', async () => {
+  const judged = plan();
+  judged.allowed.push({
+    task: 'exam_open',
+    name: 'open answers',
+    chance: 0,
+    group: 'Your own',
+    questions: 4,
+    parts: 1,
+    quick: false,
+    locked: false,
+    cost: 30,
+    judged: true,
+  });
+  vi.spyOn(api, 'benchmarkPlan').mockResolvedValue(judged);
+  vi.spyOn(api, 'listAllModels').mockResolvedValue({
+    items: [model('ours'), { ...model('big', 'hub'), param_count: 1_500_000_000 }],
+    total: 2,
+  });
+  const run = vi.spyOn(api, 'startBenchmark').mockResolvedValue(job('pending'));
+  vi.spyOn(api, 'getJob').mockResolvedValue(job('running'));
+  showOne();
+  await screen.findByRole('button', { name: 'Run 2 benchmarks' });
+  expect(screen.queryByLabelText('Marker model')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Your own' }));
+  const pick = (await screen.findByLabelText('Marker model')) as HTMLSelectElement;
+  // only a model big enough to mark is offered
+  expect(within(pick).queryByText(/ours model/)).toBeNull();
+  fireEvent.change(pick, { target: { value: 'big' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Run 3 benchmarks' }));
+  await waitFor(() =>
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({ marker_id: 'big' })),
+  );
 });

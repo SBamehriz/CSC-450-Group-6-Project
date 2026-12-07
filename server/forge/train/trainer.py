@@ -206,7 +206,8 @@ def pick_device(asked: str) -> str:
     if asked == "cuda":
         raise JobFailed(
             "This run asks for the graphics card, but PyTorch can't see one on this computer. "
-            "Choose The CPU, or install the CUDA build of PyTorch."
+            "Choose The CPU. With an NVIDIA card here, start Forge again and it gets the "
+            "PyTorch that uses it."
         )
     return "cpu"
 

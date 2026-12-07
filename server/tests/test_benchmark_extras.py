@@ -374,3 +374,15 @@ def test_the_marker_reads_yes_or_no_from_the_next_word(monkeypatch):
     for leaning, earned in ((1, True), (2, True), (3, False)):
         marker = SimpleNamespace(tokenizer=Words(), model=Model(leaning), window=64, device="cpu")
         assert harness._earned(marker, "Q?", "says yes", "an answer") is earned
+
+
+def test_a_bare_harness_assert_is_said_in_plain_words():
+    # pytest gives its own asserts a message, the harness's have none
+    with pytest.raises(AssertionError) as too_long:
+        raise AssertionError  # as in: assert len(continuation_enc) <= self.max_length
+    assert harness._plain(too_long.value) == (
+        "Its questions are longer than this model reads at once."
+    )
+    with pytest.raises(AssertionError) as other:
+        raise AssertionError
+    assert harness._plain(other.value) == "The harness could not run this one on this model."

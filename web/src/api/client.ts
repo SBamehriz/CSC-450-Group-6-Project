@@ -26,8 +26,6 @@ export type DatasetImportCreate = components['schemas']['DatasetImportCreate'];
 export type PromptSet = components['schemas']['PromptSetOut'];
 export type PromptSetCreate = components['schemas']['PromptSetCreate'];
 export type PromptSetUpdate = components['schemas']['PromptSetUpdate'];
-export type Evaluation = components['schemas']['EvaluationOut'];
-export type EvaluationCreate = components['schemas']['EvaluationCreate'];
 export type BpbEvaluation = components['schemas']['BpbEvaluationOut'];
 export type BpbEvaluationCreate = components['schemas']['BpbEvaluationCreate'];
 export type EvalResult = components['schemas']['EvalResultOut'];
@@ -263,6 +261,9 @@ export const api = {
       `/compare?${modelIds.map((id) => `model_ids=${encodeURIComponent(id)}`).join('&')}`,
     ),
   listJobs: () => request<{ items: Job[]; total: number }>('/jobs?limit=20&offset=0'),
+  // the newest jobs of one kind, to find the ones still going
+  jobsOfType: (type: string) =>
+    request<{ items: Job[]; total: number }>(`/jobs?limit=20&job_type=${type}`),
   collectionImport: (id: string) =>
     request<{ items: Job[]; total: number }>(
       `/jobs?limit=1&job_type=dataset_import&target_id=${encodeURIComponent(id)}`,
@@ -280,7 +281,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  // Prompt Sets & Evaluation
+  // Prompt Sets
   listPromptSets: () => request<PromptSet[]>('/prompt-sets'),
   createPromptSet: (payload: PromptSetCreate) =>
     request<PromptSet>('/prompt-sets', { method: 'POST', body: JSON.stringify(payload) }),
@@ -288,17 +289,9 @@ export const api = {
     request<PromptSet>(`/prompt-sets/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   deletePromptSet: (id: string) => request<void>(`/prompt-sets/${id}`, { method: 'DELETE' }),
 
-  listEvaluations: () => request<Evaluation[]>('/evaluations'),
-  createEvaluation: (payload: EvaluationCreate) =>
-    request<Evaluation>('/evaluations', { method: 'POST', body: JSON.stringify(payload) }),
-  deleteEvaluation: (id: string) => request<void>(`/evaluations/${id}`, { method: 'DELETE' }),
-
   // Bits Per Byte (BPB) Evaluations
-  listBpbEvaluations: () => request<BpbEvaluation[]>('/bpb-evaluations'),
   createBpbEvaluation: (payload: BpbEvaluationCreate) =>
     request<BpbEvaluation>('/bpb-evaluations', { method: 'POST', body: JSON.stringify(payload) }),
-  deleteBpbEvaluation: (id: string) =>
-    request<void>(`/bpb-evaluations/${id}`, { method: 'DELETE' }),
   computeRunBpb: (runId: string) =>
     request<BpbEvaluation>(`/runs/${runId}/bpb`, { method: 'POST' }),
 

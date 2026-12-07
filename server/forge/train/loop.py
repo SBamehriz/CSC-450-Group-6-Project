@@ -14,7 +14,7 @@ def run(job_id: uuid.UUID) -> dict:
         from forge.train.trainer import train
     except ImportError as problem:
         raise JobFailed(
-            "Training needs PyTorch. Install the train extra from the README, then Resume."
+            "Training needs PyTorch. Start Forge again and it installs it, then Resume."
         ) from problem
     return train(job_id)
 

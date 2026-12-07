@@ -368,7 +368,7 @@ def test_lora_says_what_is_missing(db, text, computer, make_run, monkeypatch):
     bucket = text(1_000_000)
     base = trained(db, make_run)
     out = ask(db, bucket_id=bucket.id, base_model_id=base.id, method="lora")
-    assert any("peft" in line and "lora extra" in line for line in out.blockers)
+    assert any("peft" in line and "Start Forge again" in line for line in out.blockers)
     assert ask(db, bucket_id=bucket.id, base_model_id=base.id).method == "full"
     monkeypatch.setattr(planner, "find_spec", lambda name: object())
     out = ask(db, bucket_id=bucket.id, base_model_id=base.id)

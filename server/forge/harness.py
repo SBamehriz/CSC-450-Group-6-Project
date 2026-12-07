@@ -1,16 +1,10 @@
-"""Benchmarks through EleutherAI's lm-evaluation-harness, gated by model size.
-
-Below a size a benchmark only measures chance, so it is refused with that
-reason instead of shown as a bad score. Every score comes with its 95%
-interval and the chance level next to it.
-"""
-
 import json
 import math
 import os
 import re
 import sys
 import time
+import traceback
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -317,7 +311,7 @@ def harness_version() -> str | None:
     return f"lm-eval {lm_eval.__version__}"
 
 
-NEEDS_HARNESS = "Benchmarks need the lm-evaluation-harness. Install the bench extra first."
+NEEDS_HARNESS = "Benchmarks need the lm-evaluation-harness. Start Forge again and it installs it."
 
 
 def _index_file() -> Path | None:
@@ -362,7 +356,7 @@ def task_index() -> dict[str, dict]:
         import lm_eval.tasks as home
     except ImportError as problem:
         raise JobFailed(NEEDS_HARNESS) from problem
-    root = Path(home.__file__).parent
+    root = Path(str(home.__file__)).parent
     everything: Any = home.TaskManager()
     found = {}
     for name, entry in everything.task_index.items():
@@ -394,7 +388,7 @@ def _manager(tasks: list) -> Any:
     make: Any = home.TaskManager
     if None in folders:
         return make()
-    root = Path(home.__file__).parent
+    root = Path(str(home.__file__)).parent
     paths = sorted({str(root / folder) for folder in folders if folder})
     return make(include_path=paths, include_defaults=False)
 
@@ -692,6 +686,12 @@ def _plain(problem: Exception) -> str:
         return "This benchmark runs code the model writes, and Forge does not run that."
     if "out of memory" in text.lower():
         return "The graphics card ran out of memory on this benchmark."
+    if isinstance(problem, AssertionError) and not text.strip():
+        # the harness checks that a question fits the model with a bare assert
+        lines = [frame.line or "" for frame in traceback.extract_tb(problem.__traceback__)]
+        if any("max_length" in line for line in lines):
+            return "Its questions are longer than this model reads at once."
+        return "The harness could not run this one on this model."
     first = next((line.strip(" #") for line in text.splitlines() if line.strip(" #")), "")
     return f"{type(problem).__name__}: {first[:300]}"
 
@@ -735,7 +735,8 @@ def run(job_id: uuid.UUID) -> dict:
     failed: list[dict] = []
     stopped = False
     passes = 0.0
-    started = time.perf_counter()
+    # only the time of the ones that scored, so one that broke does not slow the guess
+    seconds = 0.0
     # one at a time: Stop is heard between two, and one that breaks does not lose the rest
     for place, one in enumerate(allowed, 1):
         try:
@@ -749,6 +750,7 @@ def run(job_id: uuid.UUID) -> dict:
         def answer(task: str = one.task) -> dict:
             return evaluate(loaded, [task], limit, fewshot=fewshot, chat=chat, keep=job_id)
 
+        began = time.perf_counter()
         try:
             rows = scores_from(_reaching(answer) or {}, [one])
             reason = None if rows else "It ran, but its score is not one Forge can read."
@@ -758,14 +760,18 @@ def run(job_id: uuid.UUID) -> dict:
             rows, reason = [], _plain(problem)
         if reason:
             failed.append({"task": one.task, "name": one.name, "reason": reason})
+        # a whole text is far more than one question, so it stays out of the guess
+        timed = one.task not in WHOLE_TEXT
+        if rows and timed:
+            seconds += time.perf_counter() - began
         for row in rows:
-            passes += (row["questions"] or 0) * one.cost
+            if timed:
+                passes += (row["questions"] or 0) * one.cost
             scores.append(
                 {**row, "limit": limit, "chat": chat, "half": half, "note": note(row, chat)}
             )
     if not scores and failed:
         raise JobFailed(failed[0]["reason"])
-    seconds = time.perf_counter() - started
     name, save_point = loaded.name, loaded.checkpoint_id
     if not stopped:
         report(job_id, len(allowed), len(allowed) + 1, "Marking")

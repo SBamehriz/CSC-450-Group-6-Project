@@ -1,7 +1,7 @@
 [project]
 name = "forge"
 version = "0.1.0"
-description = "Forge, a tiny-LM data lab"
+description = "Forge, an app to prepare text, train language models, fine-tune and compare them"
 requires-python = ">=3.11"
 
 dependencies = [

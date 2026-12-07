@@ -1,5 +1,3 @@
-# your own exam: a file of questions with their answers, run like any other benchmark
-
 import json
 import string
 import uuid

@@ -429,8 +429,8 @@ function TorchNote({ seen }: { seen: GpuCheck }) {
   if (seen.torch === 'missing') {
     return (
       <Notice tone="warn">
-        PyTorch isn&apos;t installed, so this computer can&apos;t train yet. Add the train extra
-        from the README.
+        PyTorch isn&apos;t installed, so this computer can&apos;t train yet. Start Forge again and
+        it installs it.
       </Notice>
     );
   }
@@ -438,7 +438,7 @@ function TorchNote({ seen }: { seen: GpuCheck }) {
     return (
       <Notice tone="warn">
         PyTorch {seen.torch_version} is installed without graphics card support, so training would
-        use the processor. Reinstall PyTorch with CUDA from the README.
+        use the processor. Start Forge again and it gets the build for the card.
       </Notice>
     );
   }

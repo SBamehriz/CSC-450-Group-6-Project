@@ -14,6 +14,7 @@ import {
   type Dataset,
   type Job,
   type Model,
+  type PromptSet,
 } from '../api/client';
 import { open } from '../test-utils';
 import ComparePage from './ComparePage';
@@ -65,6 +66,8 @@ beforeEach(() => {
   });
   vi.spyOn(api, 'listDatasets').mockResolvedValue({ items: [], total: 0 });
   vi.spyOn(api, 'benchmarkPlan').mockResolvedValue(plan());
+  vi.spyOn(api, 'jobsOfType').mockResolvedValue({ items: [], total: 0 });
+  vi.spyOn(api, 'listPromptSets').mockResolvedValue([]);
 });
 
 const plan = (seconds: number | null = null, chat = false): BenchmarkPlan => ({
@@ -140,7 +143,7 @@ function showOne(change: Partial<CompareModel> = {}) {
     loss_same_text: null,
     bits_same_text: null,
   });
-  open(<ComparePage />, '/compare?model=ours');
+  open(<ComparePage />, '/compare/benchmarks?model=ours');
 }
 
 afterEach(() => {
@@ -181,7 +184,7 @@ it('shows each score with its interval and the chance level', async () => {
     loss_same_text: null,
     bits_same_text: null,
   });
-  open(<ComparePage />);
+  open(<ComparePage />, '/compare/benchmarks');
   fireEvent.change(await screen.findByLabelText('First model'), { target: { value: 'ours' } });
   const row = (await screen.findByRole('cell', { name: 'HellaSwag' })).closest('tr');
   const cells = within(row as HTMLElement);
@@ -190,8 +193,11 @@ it('shows each score with its interval and the chance level', async () => {
   expect(cells.getByText('25%')).toBeTruthy();
   expect(cells.getByText('200 (quick look)')).toBeTruthy();
   expect(await screen.findByText(/MMLU needs a model of at least about 1 billion/)).toBeTruthy();
-  expect(screen.getByText('Not measured yet')).toBeTruthy();
+  cleanup();
+  open(<ComparePage />, '/compare?model=ours');
+  expect(await screen.findByText('Not measured yet')).toBeTruthy();
   expect(screen.getByText('3.210')).toBeTruthy();
+  expect(screen.queryByRole('cell', { name: 'HellaSwag' })).toBeNull();
 });
 
 it('shows two models answering the same prompts side by side', async () => {
@@ -212,13 +218,15 @@ it('shows two models answering the same prompts side by side', async () => {
   open(<ComparePage />);
   fireEvent.change(await screen.findByLabelText('First model'), { target: { value: 'ours' } });
   fireEvent.change(screen.getByLabelText('Second model'), { target: { value: 'theirs' } });
+  expect(await screen.findByRole('cell', { name: 'mit' })).toBeTruthy();
+  expect(screen.queryByRole('cell', { name: 'The river' })).toBeNull();
+  cleanup();
+  open(<ComparePage />, '/compare/answers?model=ours&with=theirs');
   const row = (await screen.findByRole('cell', { name: 'The river' })).closest('tr');
   const cells = within(row as HTMLElement);
   expect(cells.getByText('runs past the mill')).toBeTruthy();
   expect(cells.getByText('is very wide')).toBeTruthy();
   expect(screen.getByText(/Temperature 0.8, top-k 40, up to 16 word pieces, seed 3/)).toBeTruthy();
-  expect(screen.getByRole('cell', { name: 'mit' })).toBeTruthy();
-  expect(screen.queryByText('Question by question')).toBeNull();
 
   const ask = vi.spyOn(api, 'comparePrompts').mockResolvedValue({
     id: 'job-3',
@@ -323,31 +331,31 @@ it('counts what a fine-tune read through its base, and measures both on one text
   expect((await screen.findAllByText('Scored document 1/4')).length).toBeGreaterThan(0);
 });
 
-it('holds side by side and measuring as two tabs of one page', async () => {
+it('keeps the picked models as you move between its tabs', async () => {
   vi.spyOn(api, 'listAllModels').mockResolvedValue({ items: [model('ours')], total: 1 });
-  vi.spyOn(api, 'listPromptSets').mockResolvedValue([]);
-  vi.spyOn(api, 'listEvaluations').mockResolvedValue([]);
-  vi.spyOn(api, 'listDatasets').mockResolvedValue({ items: [], total: 0 });
-  vi.spyOn(api, 'listBpbEvaluations').mockResolvedValue([]);
   vi.spyOn(api, 'compare').mockResolvedValue({
     models: [side('ours')],
     prompt_runs: [],
     loss_same_text: null,
     bits_same_text: null,
   });
-  open(<ComparePage />, '/compare/measure?model=ours');
+  open(<ComparePage />, '/compare?model=ours');
   expect(screen.getAllByRole('heading', { level: 1 }).map((h) => h.textContent)).toEqual([
     'Compare',
   ]);
-  expect(screen.getByRole('link', { name: 'Measure' }).getAttribute('aria-current')).toBe('page');
-  expect(await screen.findByText(/Evaluate small language models/)).toBeTruthy();
-  cleanup();
-  open(<ComparePage />, '/compare?model=ours');
-  expect(screen.getByRole('link', { name: 'Side by side' }).getAttribute('aria-current')).toBe(
-    'page',
-  );
-  expect(await screen.findByText(/Put two models side by side/)).toBeTruthy();
+  expect(screen.getAllByRole('link').map((link) => link.textContent)).toEqual([
+    'Overview',
+    'Benchmarks',
+    'Answers',
+  ]);
+  expect(screen.getByRole('link', { name: 'Overview' }).getAttribute('aria-current')).toBe('page');
   expect(((await screen.findByLabelText('First model')) as HTMLSelectElement).value).toBe('ours');
+  expect(screen.getByRole('link', { name: 'Benchmarks' }).getAttribute('href')).toBe(
+    '/compare/benchmarks?model=ours',
+  );
+  expect(screen.getByRole('link', { name: 'Answers' }).getAttribute('href')).toBe(
+    '/compare/answers?model=ours',
+  );
 });
 
 it('ticks the quick look by default and runs only those, 200 questions each', async () => {
@@ -460,7 +468,6 @@ it('shows bits per byte as a plain number, not a percent', async () => {
   const row = (await screen.findByRole('cell', { name: 'WikiText' })).closest('tr');
   const cells = within(row as HTMLElement);
   expect(cells.getByText('1.250 bits per byte')).toBeTruthy();
-  expect(cells.getByText('Not known')).toBeTruthy();
   expect(cells.getByText('None')).toBeTruthy();
   expect(cells.getByText('62')).toBeTruthy();
   expect((row as HTMLElement).textContent).not.toContain('%');
@@ -729,7 +736,7 @@ function showTwo() {
     loss_same_text: null,
     bits_same_text: null,
   });
-  open(<ComparePage />, '/compare?model=ours&with=theirs');
+  open(<ComparePage />, '/compare/benchmarks?model=ours&with=theirs');
 }
 
 it('compares two models question by question', async () => {
@@ -808,5 +815,154 @@ it('asks for a marker model when an exam is marked with a guide', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Run 3 benchmarks' }));
   await waitFor(() =>
     expect(run).toHaveBeenCalledWith(expect.objectContaining({ marker_id: 'big' })),
+  );
+});
+
+it('runs the same benchmarks on both models, or on one of them', async () => {
+  vi.spyOn(api, 'benchmarkPairs').mockResolvedValue({
+    both: 1,
+    only_first: 0,
+    only_second: 0,
+    neither: 0,
+    clear: false,
+  });
+  const run = vi.spyOn(api, 'startBenchmark').mockResolvedValue(job('completed'));
+  vi.spyOn(api, 'getJob').mockResolvedValue(job('completed'));
+  showTwo();
+  fireEvent.click(await screen.findByRole('button', { name: 'Run 2 benchmarks on both' }));
+  await waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+  expect(run.mock.calls.map(([sent]) => sent.model_id)).toEqual(['ours', 'theirs']);
+  expect(run.mock.calls[0][0].tasks).toEqual(run.mock.calls[1][0].tasks);
+  fireEvent.click(
+    within(screen.getByRole('group', { name: 'Run on' })).getByRole('button', {
+      name: 'theirs model',
+    }),
+  );
+  fireEvent.click(await screen.findByRole('button', { name: 'Run 2 benchmarks on theirs model' }));
+  await waitFor(() => expect(run).toHaveBeenCalledTimes(3));
+  expect(run.mock.calls[2][0].model_id).toBe('theirs');
+});
+
+it('puts the scores of both models in one table', async () => {
+  vi.spyOn(api, 'benchmarkPairs').mockResolvedValue({
+    both: 1,
+    only_first: 0,
+    only_second: 0,
+    neither: 0,
+    clear: false,
+  });
+  vi.spyOn(api, 'compare').mockResolvedValue({
+    models: [
+      side('ours', { benchmark: result({ scores: [score({ job_id: 'job-a' })] }) }),
+      side('theirs', {
+        benchmark: result({
+          scores: [
+            score({
+              job_id: 'job-b',
+              score: 0.45,
+              low: 0.4,
+              high: 0.5,
+              questions: 1000,
+              limit: null,
+            }),
+            score({ job_id: 'job-b', task: 'piqa', name: 'PIQA', chance: 0.5 }),
+          ],
+        }),
+      }),
+    ],
+    prompt_runs: [],
+    loss_same_text: null,
+    bits_same_text: null,
+  });
+  open(<ComparePage />, '/compare/benchmarks?model=ours&with=theirs');
+  const both = within((await screen.findByRole('cell', { name: 'HellaSwag' })).closest('tr')!);
+  expect(both.getByText('31.0%')).toBeTruthy();
+  expect(both.getByText('45.0%')).toBeTruthy();
+  // the two were not asked the same number of questions, and the row says so
+  expect(both.getByText('200 (quick look) / 1,000')).toBeTruthy();
+  const one = within(screen.getByRole('cell', { name: 'PIQA' }).closest('tr')!);
+  expect(one.getByText('Not run yet')).toBeTruthy();
+  expect(screen.getByRole('columnheader', { name: 'theirs model' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Answers for PIQA, theirs model' })).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Scores of ours model (CSV)' })).toBeTruthy();
+});
+
+it('shows bits per byte in the card that measures it', async () => {
+  vi.spyOn(api, 'compare').mockResolvedValue({
+    models: [
+      side('ours', { bits_per_byte: 0.922, bits_on: 'Bear Chat' }),
+      side('theirs', { bits_per_byte: 1.247, bits_on: 'Bear Chat' }),
+    ],
+    prompt_runs: [],
+    loss_same_text: null,
+    bits_same_text: true,
+  });
+  open(<ComparePage />, '/compare?model=ours&with=theirs');
+  const card = (await screen.findByText('0.922')).closest('.card') as HTMLElement;
+  expect(within(card).getByText('Bits per byte')).toBeTruthy();
+  expect(within(card).getByText('1.247')).toBeTruthy();
+  expect(within(card).getAllByText('on Bear Chat')).toHaveLength(2);
+});
+
+const promptSet = (id: string, prompts: string[]): PromptSet => ({
+  id,
+  name: `${id} set`,
+  description: '',
+  prompts,
+  prompt_count: prompts.length,
+  created_at: '2026-11-01T00:00:00Z',
+  updated_at: '2026-11-01T00:00:00Z',
+});
+
+it('picks saved prompts on the Answers tab, saves new ones and deletes a set', async () => {
+  vi.spyOn(api, 'compare').mockResolvedValue({
+    models: [side('ours'), side('theirs')],
+    prompt_runs: [],
+    loss_same_text: null,
+    bits_same_text: null,
+  });
+  vi.spyOn(api, 'listPromptSets').mockResolvedValue([
+    promptSet('campus', ['Where is the library?', 'When does\nfall start?']),
+  ]);
+  const make = vi.spyOn(api, 'createPromptSet').mockResolvedValue(promptSet('new', ['Hi']));
+  const change = vi.spyOn(api, 'updatePromptSet').mockResolvedValue(promptSet('campus', ['Hi']));
+  const remove = vi.spyOn(api, 'deletePromptSet').mockResolvedValue(undefined);
+  open(<ComparePage />, '/compare/answers?model=ours&with=theirs');
+  const box = (await screen.findByLabelText('Prompts, one per line')) as HTMLTextAreaElement;
+  fireEvent.change(await screen.findByLabelText('Saved prompts'), { target: { value: 'campus' } });
+  expect(box.value).toBe('Where is the library?\nWhen does fall start?');
+  fireEvent.change(box, { target: { value: 'Hi' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save over campus set' }));
+  await waitFor(() => expect(change).toHaveBeenCalledWith('campus', { prompts: ['Hi'] }));
+  fireEvent.change(screen.getByLabelText('Name for these prompts'), { target: { value: 'Short' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() =>
+    expect(make).toHaveBeenCalledWith({ name: 'Short', description: '', prompts: ['Hi'] }),
+  );
+  fireEvent.change(screen.getByLabelText('Saved prompts'), { target: { value: 'campus' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Delete campus set' }));
+  await waitFor(() => expect(remove).toHaveBeenCalledWith('campus'));
+});
+
+it('still shows a benchmark that was started before you left the page', async () => {
+  vi.spyOn(api, 'jobsOfType').mockImplementation((type) =>
+    Promise.resolve({
+      items:
+        type === 'benchmark'
+          ? [{ ...job('running'), id: 'job-7', payload: { model_id: 'ours' } }]
+          : [],
+      total: 0,
+    }),
+  );
+  const read = vi.spyOn(api, 'getJob').mockResolvedValue({
+    ...job('running'),
+    id: 'job-7',
+    progress: { completed: 2, total: 9, message: 'Answering HellaSwag' },
+  });
+  showOne();
+  expect(await screen.findByText('Answering HellaSwag')).toBeTruthy();
+  expect(read).toHaveBeenCalledWith('job-7');
+  expect((screen.getByRole('button', { name: 'Answering…' }) as HTMLButtonElement).disabled).toBe(
+    true,
   );
 });

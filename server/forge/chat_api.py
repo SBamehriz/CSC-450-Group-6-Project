@@ -153,7 +153,8 @@ async def _answer(payload: ChatRequest, stop: threading.Event) -> AsyncIterator[
         turns = [turn.model_dump() for turn in payload.messages]
         ids, room = await asyncio.to_thread(measuring.fit, loaded, turns, payload.max_new_tokens)
     except ImportError:
-        yield _event({"error": "Chat needs PyTorch and transformers. Install the train extra."})
+        missing = "Chat needs PyTorch and transformers. Start Forge again and it installs them."
+        yield _event({"error": missing})
         return
     except Exception as problem:
         yield _event({"error": _problem(problem)})

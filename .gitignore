@@ -15,5 +15,6 @@ forge-data/
 
 *.pt
 .uv/
+.node/
 .hf/
 xet_*

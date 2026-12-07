@@ -27,7 +27,7 @@ const STATUS_TONE: Record<string, Tone> = {
 
 function formatValLoss(val: number | null | undefined): string {
   if (val === null || val === undefined || !Number.isFinite(val)) {
-    return '—'; // Clear empty indicator when validation loss is unavailable
+    return '-'; // Clear empty indicator when validation loss is unavailable
   }
   return val.toFixed(4);
 }
@@ -82,8 +82,8 @@ export default function TrainingHistoryPage() {
         <div className="help-panel">
           <p>
             <strong>Best validation loss</strong>: The lowest evaluation loss recorded across all
-            checkpoints and evaluation steps for this run. A clear dash (—) indicates that
-            validation loss was not evaluated or recorded.
+            checkpoints and evaluation steps for this run. A dash (-) indicates that validation loss
+            was not evaluated or recorded.
           </p>
           <p>
             <strong>Deletion protection</strong>: Runs cannot be deleted if they are currently
@@ -209,7 +209,7 @@ export default function TrainingHistoryPage() {
                         <strong className="code">{formatValLoss(run.best_val_loss)}</strong>
                       ) : (
                         <span className="muted" aria-label="Validation loss unavailable">
-                          —
+                          -
                         </span>
                       )}
                     </td>
@@ -236,7 +236,7 @@ export default function TrainingHistoryPage() {
 
           <div className="document-pager" style={{ padding: '16px 24px' }}>
             <span className="muted">
-              Showing {offset + 1}–{Math.min(offset + RUN_PAGE, total)} of {total} runs
+              Showing {offset + 1} to {Math.min(offset + RUN_PAGE, total)} of {total} runs
             </span>
             <div style={{ display: 'flex', gap: 8 }}>
               <button

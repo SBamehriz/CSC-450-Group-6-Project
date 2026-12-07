@@ -1,5 +1,3 @@
-# from a size or the hours you have to a whole training plan, each choice with a reason
-
 import math
 import os
 import shutil
@@ -202,7 +200,8 @@ def computer(device: str) -> tuple[Computer, list[str]]:
     reading = gpu.read()
     if reading.torch == "missing":
         return Computer([], cpus), [
-            "PyTorch is not installed, so training can't start. Install the train extra."
+            "PyTorch is not installed, so training can't start. Start Forge again and it "
+            "installs it."
         ]
     usable = reading.cards if reading.torch in ("cuda", "rocm") else []
     if device == "cuda" and not usable:
@@ -301,10 +300,10 @@ def unusable(method: str, base: Model, here: Computer) -> str | None:
             return f"{base.name} was imported. Changing every weight needs a model trained here."
         return None
     if find_spec("peft") is None:
-        return "It needs the peft package. Install the lora extra first."
+        return "It needs the peft package. Start Forge again and it installs it."
     if method == "qlora":
         if find_spec("bitsandbytes") is None:
-            return "It needs the bitsandbytes package. Install the lora extra first."
+            return "It needs the bitsandbytes package. Start Forge again and it installs it."
         if not (here.cards and here.nvidia):
             return "It needs an NVIDIA graphics card."
     return None

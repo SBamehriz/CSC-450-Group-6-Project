@@ -989,8 +989,7 @@ def _import_from_parquet(
         import pyarrow.parquet  # noqa: F401
     except ImportError as problem:
         raise RuntimeError(
-            "Importing from Hugging Face needs pyarrow. Install the prepare extra from the "
-            "README first."
+            "Importing from Hugging Face needs pyarrow. Start Forge again and it installs it."
         ) from problem
 
     # a small import keeps one row per file; a big one groups rows evenly

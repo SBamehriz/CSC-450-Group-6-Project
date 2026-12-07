@@ -16,7 +16,9 @@ def _peft():
     try:
         import peft
     except ImportError as problem:
-        raise JobFailed("LoRA needs the peft package. Install the lora extra first.") from problem
+        raise JobFailed(
+            "LoRA needs the peft package. Start Forge again and it installs it."
+        ) from problem
     return peft
 
 

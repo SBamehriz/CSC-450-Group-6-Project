@@ -134,7 +134,7 @@ def _how(place: Place | None, compute=None) -> dict:
                 how["quantization_config"] = BitsAndBytesConfig(load_in_8bit=True)
         except ImportError as problem:
             raise JobFailed(
-                "QLoRA needs the bitsandbytes package. Install the lora extra first."
+                "QLoRA needs the bitsandbytes package. Start Forge again and it installs it."
             ) from problem
         how["device_map"] = {"": place.cards[0]}
     if place.spread:
@@ -245,7 +245,7 @@ def load(
         from forge.train.trainer import load_checkpoint
     except ImportError as problem:
         raise JobFailed(
-            "Measuring needs PyTorch and transformers. Install the train and hub extras first."
+            "Measuring needs PyTorch and transformers. Start Forge again and it installs them."
         ) from problem
 
     device = _device(asked)

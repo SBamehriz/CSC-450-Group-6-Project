@@ -46,7 +46,7 @@ def _tools() -> None:
         raise ApiError(
             503,
             "tools_missing",
-            "Tokenizer tools are not installed. Add the prepare extra from the README.",
+            "Tokenizer tools are not installed. Start Forge again and it installs them.",
         )
 
 

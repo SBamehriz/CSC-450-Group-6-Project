@@ -1,9 +1,3 @@
-"""Bits per byte (BPB) calculation, model adapters, and evaluation engine.
-
-Formula:
-  BPB = total_negative_log_likelihood_in_nats / (ln(2) * total_scored_UTF8_bytes)
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -78,8 +72,8 @@ class ImportedModelAdapter:
             raise ApiError(
                 501,
                 "imported_model_unavailable",
-                "Measuring an imported model needs the transformers package. Install the hub "
-                "extra first.",
+                "Measuring an imported model needs the transformers package. Start Forge again "
+                "and it installs it.",
             )
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -394,8 +388,8 @@ def execute_bpb_eval_job(job_id: uuid.UUID) -> None:
                 raise ApiError(
                     501,
                     "imported_model_unavailable",
-                    "Measuring an imported model needs the transformers package. Install the "
-                    "hub extra first.",
+                    "Measuring an imported model needs the transformers package. Start Forge "
+                    "again and it installs it.",
                 )
             model, hf_tok = ImportedModelAdapter.load(imported_name)
             tokenizer = ImportedTokenizerAdapter(hf_tok)

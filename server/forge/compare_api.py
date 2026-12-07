@@ -185,7 +185,12 @@ def _runs(session: Session, model_id: uuid.UUID) -> list[Job]:
 
 def _pace(session: Session, model_id: uuid.UUID) -> float | None:
     # a short run is mostly loading the questions, so the fastest run is the closest
-    paces = [job.result.get("seconds_per_pass") for job in _runs(session, model_id)]
+    paces = [
+        job.result.get("seconds_per_pass")
+        for job in _runs(session, model_id)
+        # an older run of whole texts only timed documents, not questions
+        if any(row.get("task") not in harness.WHOLE_TEXT for row in job.result["scores"])
+    ]
     return min((pace for pace in paces if pace), default=None)
 
 

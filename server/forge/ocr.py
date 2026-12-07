@@ -95,8 +95,7 @@ def ocr_image(
     """
     if not is_ocr_available():
         raise RuntimeError(
-            "No OCR engine is installed. Please install 'docling' or 'rapidocr-onnxruntime' "
-            "via 'uv sync --extra converter' or 'pip install docling rapidocr-onnxruntime'."
+            "No OCR engine is installed. Add one with the OCR command in the README."
         )
 
     raw_bytes: bytes
@@ -167,8 +166,7 @@ def ocr_image(
 
     if not is_ocr_available():
         raise RuntimeError(
-            "No OCR engine is installed. Please install 'docling' or 'rapidocr-onnxruntime' "
-            "via 'uv sync --extra converter' or 'pip install docling rapidocr-onnxruntime'."
+            "No OCR engine is installed. Add one with the OCR command in the README."
         )
 
     return ""
@@ -185,8 +183,7 @@ def ocr_pdf(
     """
     if not is_ocr_available():
         raise RuntimeError(
-            "No OCR engine is installed. Please install 'docling' or 'rapidocr-onnxruntime' "
-            "via 'uv sync --extra converter' or 'pip install docling rapidocr-onnxruntime'."
+            "No OCR engine is installed. Add one with the OCR command in the README."
         )
 
     raw_bytes: bytes
@@ -240,8 +237,7 @@ def ocr_pdf(
 
     if not is_ocr_available():
         raise RuntimeError(
-            "No OCR engine is installed. Please install 'docling' or 'rapidocr-onnxruntime' "
-            "via 'uv sync --extra converter' or 'pip install docling rapidocr-onnxruntime'."
+            "No OCR engine is installed. Add one with the OCR command in the README."
         )
 
     return ""

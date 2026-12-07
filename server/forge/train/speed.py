@@ -34,7 +34,9 @@ def run(job_id: uuid.UUID) -> dict:
         from forge.train.model import GPT
         from forge.train.trainer import pick_device, real_bf16
     except ImportError as problem:
-        raise JobFailed("The speed test needs PyTorch. Install the train extra first.") from problem
+        raise JobFailed(
+            "The speed test needs PyTorch. Start Forge again and it installs it."
+        ) from problem
 
     with Session(get_engine()) as session:
         job = session.get(Job, job_id)

@@ -110,10 +110,10 @@ it('shows a clear empty dash when validation loss is unavailable', async () => {
   showPage();
 
   await screen.findByText('run-pending-2');
-  // Second run has no validation loss -> displays em-dash '—'
+  // Second run has no validation loss -> shows a dash
   const dashes = screen.getAllByLabelText('Validation loss unavailable');
   expect(dashes.length).toBeGreaterThanOrEqual(1);
-  expect(dashes[0].textContent).toBe('—');
+  expect(dashes[0].textContent).toBe('-');
 });
 
 it('displays useful explanation when deletion is blocked by dependent checkpoints', async () => {

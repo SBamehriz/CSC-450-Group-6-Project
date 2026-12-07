@@ -1,5 +1,3 @@
-"""API endpoints for named prompt sets and model evaluations."""
-
 from __future__ import annotations
 
 import os
@@ -404,8 +402,8 @@ def create_bpb_evaluation(
             raise ApiError(
                 501,
                 "imported_model_unavailable",
-                "Measuring an imported model needs the transformers package. Install the hub "
-                "extra first.",
+                "Measuring an imported model needs the transformers package. Start Forge again "
+                "and it installs it.",
             )
         model_id = picked.id if picked is not None else None
         if picked is not None:

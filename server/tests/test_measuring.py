@@ -368,6 +368,29 @@ def test_a_later_run_keeps_the_scores_of_earlier_ones(client, db, monkeypatch):
     assert plan["seconds_per_pass"] > 0
 
 
+def test_whole_texts_stay_out_of_the_time_guess(client, db, monkeypatch):
+    from forge.compare_api import _pace
+    from forge.models import Job
+
+    model = mid(db, monkeypatch)
+
+    def fake_evaluate(loaded, tasks, limit, **how):
+        numbers = {"bits_per_byte,none": 1.2, "bits_per_byte_stderr,none": "N/A"}
+        return {"results": {"wikitext": numbers}, "n-samples": {"wikitext": {"effective": 5}}}
+
+    monkeypatch.setattr(harness, "evaluate", fake_evaluate)
+    body = {"model_id": str(model.id), "tasks": ["wikitext"]}
+    done = finished(client, client.post("/api/benchmarks", json=body).json())
+    assert done["status"] == "completed", done
+    assert done["result"]["seconds_per_pass"] is None
+
+    row = {"task": "wikitext", "name": "WikiText", "metric": "bits_per_byte", "score": 1.2}
+    old = {"model_id": str(model.id), "scores": [row], "seconds_per_pass": 26.0}
+    db.add(Job(job_type="benchmark", status="completed", result=old))
+    db.commit()
+    assert _pace(db, model.id) is None
+
+
 def test_scores_from_another_save_point_are_not_mixed_in(db):
     from datetime import UTC, datetime, timedelta
 

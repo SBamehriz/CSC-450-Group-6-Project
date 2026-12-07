@@ -87,7 +87,7 @@ def cmd_info(args: argparse.Namespace) -> None:
     try:
         import torch
     except ImportError:
-        print("PyTorch: not installed. Install the train extra from the README.")
+        print("PyTorch: not installed. Start Forge once and it installs it.")
         return
     cuda = "can use the graphics card" if torch.cuda.is_available() else "CPU only"
     print(f"PyTorch: {torch.__version__}, {cuda}")

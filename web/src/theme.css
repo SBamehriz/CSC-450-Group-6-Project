@@ -155,19 +155,6 @@
     format('woff2');
 }
 
-.preparation-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 20px;
-  margin-bottom: 24px;
-}
-
-@media (max-width: 700px) {
-  .preparation-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
 *,
 *::before,
 *::after {
@@ -1174,6 +1161,12 @@ textarea.input {
   border-radius: 6px;
   font-size: 0.8125rem;
   white-space: nowrap;
+}
+/* in a column it keeps its own width */
+.stack > .seg,
+.field > .seg {
+  align-self: flex-start;
+  max-width: 100%;
 }
 .seg button.on {
   color: var(--link);

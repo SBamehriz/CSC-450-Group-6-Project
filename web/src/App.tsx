@@ -28,13 +28,12 @@ export default function App() {
         <Route path="/vocabularies" element={<Moved to="/train" />} />
         <Route path="/training-sets" element={<Moved to="/train" />} />
         <Route path="/models" element={<ModelsPage />} />
-        <Route path="/evaluations" element={<Moved to="/compare/measure" />} />
+        <Route path="/evaluations" element={<Moved to="/compare" />} />
         <Route path="/train" element={<TrainingHistoryPage />} />
         <Route path="/history" element={<Moved to="/train" />} />
         <Route path="/runs/:runId" element={<RunDetailPage />} />
         <Route path="/chat" element={<ChatPage />} />
-        <Route path="/compare" element={<ComparePage />} />
-        <Route path="/compare/measure" element={<ComparePage />} />
+        <Route path="/compare/*" element={<ComparePage />} />
         <Route path="/settings" element={<ComputerPage />} />
         <Route path="/gpu" element={<Moved to="/settings" />} />
         <Route path="*" element={<Navigate to="/" replace />} />

@@ -41,20 +41,24 @@ server/tests/
     Backend tests, with sample upload files in tests/fixtures/.
 
 scripts/
-    start.py runs the whole app. gen_api_types.py regenerates the frontend
-    API types. split_text.py cuts big text files into small ones.
+    start.py sets up and runs the whole app. gen_api_types.py regenerates
+    the frontend API types. split_text.py cuts big text files into small ones.
 
 forge-data/
     Your local database and uploaded files. Not stored in Git.
+
+server/.venv/ and .node/
+    Made by start.py on the first run: the Python packages, and a copy of
+    Node.js when the computer has none. Not stored in Git.
 
 
 Running it
 ==========
 
-    cd server && uv sync
-    cd .. && uv run --project server python scripts/start.py
+    uv run --project server python scripts/start.py
 
-Opens at http://127.0.0.1:8000
+The first run installs everything by itself, so it takes a while.
+Opens at http://localhost:8000
 
 Backend tests:   cd server && uv run pytest
 Frontend tests:  cd web && npm test

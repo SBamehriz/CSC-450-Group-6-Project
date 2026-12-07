@@ -49,8 +49,6 @@ export default function ModelsPage() {
       setDeleteResultError(null);
       setDeleteError(null);
       void queryClient.invalidateQueries({ queryKey: ['evalResults'] });
-      void queryClient.invalidateQueries({ queryKey: ['evaluations'] });
-      void queryClient.invalidateQueries({ queryKey: ['bpbEvaluations'] });
     },
     onError: (err: Error) => {
       setDeleteResultError(err.message);
@@ -272,9 +270,6 @@ export default function ModelsPage() {
                             >
                               History
                             </button>
-                            <Link className="btn btn-sm" to={`/compare/measure?model=${m.id}`}>
-                              Evaluate
-                            </Link>
                             <ConfirmButton
                               label="Delete"
                               confirmLabel="Delete model"
@@ -359,7 +354,7 @@ export default function ModelsPage() {
                 return (
                   <Empty
                     title="No saved evaluation results yet"
-                    hint="Run a prompt set evaluation, bits-per-byte check, or benchmark to record history for this model."
+                    hint="Answers, bits per byte and benchmark scores from the Compare page are kept here."
                   />
                 );
               }
@@ -467,7 +462,7 @@ export default function ModelsPage() {
                                   <strong className="mono" style={{ fontSize: '1.05em' }}>
                                     {typeof score === 'number' && Number.isFinite(score)
                                       ? score.toFixed(4)
-                                      : '—'}
+                                      : '-'}
                                   </strong>
                                 </div>
                               </div>
@@ -489,7 +484,7 @@ export default function ModelsPage() {
                               <strong className="mono" style={{ fontSize: '1.05em' }}>
                                 {typeof r.bpb === 'number' && Number.isFinite(r.bpb)
                                   ? r.bpb.toFixed(4)
-                                  : '—'}
+                                  : '-'}
                               </strong>
                             </div>
                             {typeof r.total_nll === 'number' &&

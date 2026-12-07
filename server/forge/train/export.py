@@ -78,7 +78,7 @@ def run(job_id: uuid.UUID) -> dict:
         from forge.train.trainer import load_checkpoint
     except ImportError as problem:
         raise JobFailed(
-            "Exporting needs PyTorch and transformers. Install the train and hub extras first."
+            "Exporting needs PyTorch and transformers. Start Forge again and it installs them."
         ) from problem
 
     with Session(get_engine()) as session:

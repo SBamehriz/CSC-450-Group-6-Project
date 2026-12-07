@@ -249,5 +249,5 @@ it('renders saved evaluation results with zero values preserved and missing valu
   const zeros = screen.getAllByText('0.0000');
   expect(zeros).toHaveLength(3); // benchmark zero + bpb zero + val loss zero
   expect(screen.getAllByText('Val loss (nats):')).toHaveLength(1);
-  expect(screen.getAllByText('—')).toHaveLength(2); // missing benchmark score + missing bpb
+  expect(screen.getAllByText('-')).toHaveLength(2); // missing benchmark score + missing bpb
 });

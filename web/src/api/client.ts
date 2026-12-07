@@ -211,6 +211,7 @@ export const api = {
   startSpeedTest: (payload: SpeedTestCreate) =>
     request<Job>('/speed-tests', { method: 'POST', body: JSON.stringify(payload) }),
   listSpeedTests: () => request<SpeedTest[]>('/speed-tests'),
+  deleteSpeedTest: (id: string) => request<void>(`/speed-tests/${id}`, { method: 'DELETE' }),
 
   // models from the hub, and save points out to other tools
   importModel: (payload: HubImportRequest) =>
@@ -226,6 +227,8 @@ export const api = {
   searchBenchmarks: (q: string) =>
     request<BenchmarkSearch>(`/benchmarks/search?q=${encodeURIComponent(q)}`),
   indexBenchmarks: () => request<Job>('/benchmarks/index', { method: 'POST' }),
+  deleteBenchmarkRun: (jobId: string) =>
+    request<void>(`/benchmarks/runs/${jobId}`, { method: 'DELETE' }),
   benchmarkAnswers: (params: {
     jobId: string;
     task: string;

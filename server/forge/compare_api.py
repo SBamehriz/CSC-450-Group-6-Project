@@ -1,11 +1,12 @@
 import csv
 import io
 import math
+import shutil
 import uuid
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, Response
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from forge import exams, harness
@@ -13,7 +14,16 @@ from forge.db import get_session
 from forge.errors import ApiError
 from forge.jobs_api import queue_task
 from forge.measuring import pick_checkpoint
-from forge.models import BpbEvaluation, Checkpoint, Dataset, Job, Model, PromptSet, Run
+from forge.models import (
+    BpbEvaluation,
+    Checkpoint,
+    Dataset,
+    EvalResult,
+    Job,
+    Model,
+    PromptSet,
+    Run,
+)
 from forge.schemas import (
     BenchmarkAnswer,
     BenchmarkAnswersOut,
@@ -24,6 +34,7 @@ from forge.schemas import (
     BenchmarkPlanOut,
     BenchmarkRefusal,
     BenchmarkResult,
+    BenchmarkRun,
     BenchmarkScore,
     BenchmarkSearchOut,
     CompareModel,
@@ -229,7 +240,35 @@ def _benchmark(session: Session, model_id: uuid.UUID) -> BenchmarkResult | None:
         refused=newest.get("refused", []),
         failed=newest.get("failed", []),
         stopped=bool(newest.get("stopped")),
+        runs=[
+            BenchmarkRun(
+                job_id=job.id,
+                finished_at=job.completed_at,
+                benchmarks=len(job.result["scores"]),
+                limit=job.result.get("limit"),
+            )
+            for job in runs
+        ],
     )
+
+
+@router.delete("/benchmarks/runs/{job_id}", status_code=204)
+def delete_benchmark_run(job_id: uuid.UUID, session: Session = Depends(get_session)) -> Response:
+    job = session.get(Job, job_id)
+    if job is None or job.job_type != "benchmark":
+        raise ApiError(404, "not_found", "Benchmark run not found.")
+    if job.status in ("pending", "running"):
+        raise ApiError(409, "busy", "This run is still going. Stop it first.")
+    # its rows in the saved results go with it
+    session.execute(
+        delete(EvalResult).where(
+            EvalResult.evaluation_id == job.id, EvalResult.result_type == "benchmark"
+        )
+    )
+    session.delete(job)
+    session.commit()
+    shutil.rmtree(harness.answers_folder(job_id), ignore_errors=True)
+    return Response(status_code=204)
 
 
 @router.get("/benchmarks/search", response_model=BenchmarkSearchOut)

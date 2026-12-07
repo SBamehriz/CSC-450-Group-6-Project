@@ -72,6 +72,21 @@ def test_estimate_says_where_its_speed_came_from(client):
     assert wider["tokens_per_sec"] < measured["tokens_per_sec"]
 
 
+def test_a_deleted_speed_test_is_no_longer_used(client):
+    speed_test(client, shape=SHAPE, sequences_per_step=2)
+    row = client.get("/api/speed-tests").json()[0]
+    assert client.delete(f"/api/speed-tests/{row['id']}").status_code == 204
+    assert client.get("/api/speed-tests").json() == []
+    ask = {"shape": SHAPE, "train_tokens": 1_000_000, "sequences_per_step": 2}
+    assert client.post("/api/estimate", json=ask).json()["speed_source"] == "none"
+
+
+def test_deleting_a_speed_test_that_is_gone_says_so(client):
+    gone = client.delete(f"/api/speed-tests/{uuid.uuid4()}")
+    assert gone.status_code == 404
+    assert gone.json()["error"]["message"] == "Speed test not found."
+
+
 def test_estimate_judges_memory_against_what_is_free(client, monkeypatch, tmp_path):
     big = {"n_layer": 17, "d_model": 768, "n_head": 12, "ctx_len": 1024}
     ask = {"shape": big, "train_tokens": 10**9, "sequences_per_step": 16}
@@ -366,6 +381,82 @@ def test_a_later_run_keeps_the_scores_of_earlier_ones(client, db, monkeypatch):
     assert scores[1]["score"] == 0.7 and scores[1]["limit"] == 40
     plan = client.get(f"/api/benchmarks/plan?model_id={model.id}").json()
     assert plan["seconds_per_pass"] > 0
+
+
+def piqa_twice(client, db, monkeypatch) -> Model:
+    # a full run of two benchmarks, then a quick look at PIQA alone that scores higher
+    model = mid(db, monkeypatch)
+    right = {"hellaswag": 0.3, "piqa": 0.6}
+
+    def fake_evaluate(loaded, tasks, limit, **how):
+        return {
+            "results": {task: {"acc,none": right[task], "acc_stderr,none": 0.01} for task in tasks},
+            "n-samples": {task: {"effective": limit or 500} for task in tasks},
+        }
+
+    monkeypatch.setattr(harness, "evaluate", fake_evaluate)
+    for tasks, limit in ((["hellaswag", "piqa"], None), (["piqa"], 40)):
+        body = {"model_id": str(model.id), "tasks": tasks, "limit": limit}
+        done = finished(client, client.post("/api/benchmarks", json=body).json())
+        assert done["status"] == "completed", done
+        right["piqa"] = 0.7
+    return model
+
+
+def benchmark_of(client, model: Model) -> dict:
+    return client.get(f"/api/compare?model_ids={model.id}").json()["models"][0]["benchmark"]
+
+
+def test_every_run_of_a_model_is_listed_newest_first(client, db, monkeypatch):
+    model = piqa_twice(client, db, monkeypatch)
+    runs = benchmark_of(client, model)["runs"]
+    assert [(run["benchmarks"], run["limit"]) for run in runs] == [(1, 40), (2, None)]
+
+
+def test_deleting_a_run_brings_back_the_scores_before_it(client, db, monkeypatch):
+    model = piqa_twice(client, db, monkeypatch)
+    newest = benchmark_of(client, model)["runs"][0]
+    assert client.delete(f"/api/benchmarks/runs/{newest['job_id']}").status_code == 204
+    left = benchmark_of(client, model)
+    assert len(left["runs"]) == 1
+    piqa = next(row for row in left["scores"] if row["task"] == "piqa")
+    assert piqa["score"] == 0.6 and piqa["limit"] is None
+
+
+def test_deleting_a_run_takes_its_rows_out_of_the_history(client, db, monkeypatch):
+    model = piqa_twice(client, db, monkeypatch)
+    assert len(client.get("/api/eval-results?result_type=benchmark").json()) == 3
+    newest = benchmark_of(client, model)["runs"][0]
+    client.delete(f"/api/benchmarks/runs/{newest['job_id']}")
+    kept = client.get("/api/eval-results?result_type=benchmark").json()
+    assert sorted(row["benchmark_name"] for row in kept) == ["HellaSwag", "PIQA"]
+    assert newest["job_id"] not in {row["evaluation_id"] for row in kept}
+
+
+def test_deleting_a_run_removes_the_answers_it_kept(client, db, monkeypatch):
+    model = piqa_twice(client, db, monkeypatch)
+    newest = benchmark_of(client, model)["runs"][0]
+    spot = harness.answers_file(newest["job_id"], "piqa")
+    spot.parent.mkdir(parents=True, exist_ok=True)
+    spot.write_text("{}\n", encoding="utf-8")
+    client.delete(f"/api/benchmarks/runs/{newest['job_id']}")
+    assert not spot.parent.exists()
+
+
+def test_a_run_that_is_still_going_is_not_deleted(client, db, monkeypatch):
+    model = mid(db, monkeypatch)
+    body = {"model_id": str(model.id), "tasks": ["piqa"]}
+    waiting = client.post("/api/benchmarks", json=body).json()
+    assert client.delete(f"/api/benchmarks/runs/{waiting['id']}").status_code == 409
+    assert client.get(f"/api/jobs/{waiting['id']}").status_code == 200
+
+
+def test_only_a_benchmark_run_is_deleted_this_way(client):
+    done = speed_test(client, shape=SHAPE, sequences_per_step=2)
+    refused = client.delete(f"/api/benchmarks/runs/{done['id']}")
+    assert refused.status_code == 404
+    assert refused.json()["error"]["message"] == "Benchmark run not found."
+    assert client.get(f"/api/jobs/{done['id']}").status_code == 200
 
 
 def test_whole_texts_stay_out_of_the_time_guess(client, db, monkeypatch):

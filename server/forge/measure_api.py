@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends
+import uuid
+
+from fastapi import APIRouter, Depends, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -72,6 +74,16 @@ def start_speed_test(payload: SpeedTestCreate, session: Session = Depends(get_se
 def list_speed_tests(session: Session = Depends(get_session)) -> list[SpeedTestOut]:
     rows = session.scalars(select(SpeedTest).order_by(SpeedTest.created_at.desc()).limit(50))
     return [SpeedTestOut.model_validate(row) for row in rows]
+
+
+@router.delete("/speed-tests/{test_id}", status_code=204)
+def delete_speed_test(test_id: uuid.UUID, session: Session = Depends(get_session)) -> Response:
+    test = session.get(SpeedTest, test_id)
+    if test is None:
+        raise ApiError(404, "not_found", "Speed test not found.")
+    session.delete(test)
+    session.commit()
+    return Response(status_code=204)
 
 
 def _free_bytes() -> int | None:

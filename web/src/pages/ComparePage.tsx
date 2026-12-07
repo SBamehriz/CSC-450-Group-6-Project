@@ -13,7 +13,7 @@ import {
   type PromptRun,
 } from '../api/client';
 import JobStatus, { useJob } from '../components/JobStatus';
-import { Card, CardHead, Empty, ErrorBox, Notice } from '../components/ui';
+import { Card, CardHead, ConfirmButton, Empty, ErrorBox, Notice } from '../components/ui';
 import { compactNumber, plural, relativeDate } from '../lib/format';
 import { jobBusy, percent } from '../lib/measure';
 import { duration } from '../lib/training';
@@ -826,6 +826,7 @@ function Benchmarks({
                 </ul>
               </details>
             ) : null}
+            {m.benchmark?.runs?.length ? <Runs model={m} named={named(m)} /> : null}
           </Fragment>
         ))}
         {models.some((m) => m.source === 'hub') ? (
@@ -853,6 +854,57 @@ function Benchmarks({
         )}
       </div>
     </Card>
+  );
+}
+
+// every run of one model, so a test run can be taken out again
+function Runs({ model, named }: { model: CompareModel; named: string }) {
+  const queryClient = useQueryClient();
+  const remove = useMutation({
+    mutationFn: (jobId: string) => api.deleteBenchmarkRun(jobId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['compare'] });
+      void queryClient.invalidateQueries({ queryKey: ['benchmarkPlan'] });
+      void queryClient.invalidateQueries({ queryKey: ['evalResults'] });
+    },
+  });
+  const runs = model.benchmark?.runs ?? [];
+  return (
+    <details className="disclosure">
+      <summary>
+        Runs{named} <span className="muted">({runs.length})</span>
+      </summary>
+      <div className="scroll-x">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>When</th>
+              <th className="num">Benchmarks</th>
+              <th>Questions</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {runs.map((run) => (
+              <tr key={run.job_id}>
+                <td>{run.finished_at ? relativeDate(run.finished_at) : 'Not known'}</td>
+                <td className="num">{run.benchmarks}</td>
+                <td>{run.limit ? `First ${run.limit.toLocaleString()}` : 'All'}</td>
+                <td>
+                  <ConfirmButton
+                    label="Delete"
+                    confirmLabel="Delete run"
+                    disabled={remove.isPending}
+                    onConfirm={() => remove.mutate(run.job_id)}
+                  />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {remove.error ? <Notice tone="bad">{remove.error.message}</Notice> : null}
+    </details>
   );
 }
 

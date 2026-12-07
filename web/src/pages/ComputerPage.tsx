@@ -3,7 +3,7 @@ import { useState } from 'react';
 
 import { api, type GpuCheck, type SpeedTest, type SpeedTestCreate } from '../api/client';
 import JobStatus, { useJob } from '../components/JobStatus';
-import { Card, CardHead, Empty, ErrorBox, Notice } from '../components/ui';
+import { Card, CardHead, ConfirmButton, Empty, ErrorBox, Notice } from '../components/ui';
 import { APPEARANCES, useAppearance } from '../lib/appearance';
 import { compactNumber, gigabytes, relativeDate } from '../lib/format';
 import { jobBusy } from '../lib/measure';
@@ -30,8 +30,6 @@ export default function ComputerPage() {
       </div>
 
       <AppearanceCard />
-      <DeleteAllChatsCard />
-      <DeleteAllDataCard />
 
       <Card>
         <CardHead
@@ -59,6 +57,8 @@ export default function ComputerPage() {
       </Card>
 
       <SpeedTestCard />
+      <DeleteAllChatsCard />
+      <DeleteAllDataCard />
     </>
   );
 }
@@ -274,13 +274,19 @@ function SpeedTestCard() {
   const [sequences, setSequences] = useState(4);
   const [device, setDevice] = useState<SpeedTestCreate['device']>('auto');
   const [jobId, setJobId] = useState<string | null>(null);
-  const job = useJob(jobId, () => {
+  // the hours on the Train page come from these tests
+  const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ['speedTests'] });
     void queryClient.invalidateQueries({ queryKey: ['estimate'] });
-  });
+  };
+  const job = useJob(jobId, refresh);
   const start = useMutation({
     mutationFn: () => api.startSpeedTest({ sequences_per_step: sequences, device }),
     onSuccess: (started) => setJobId(started.id),
+  });
+  const remove = useMutation({
+    mutationFn: (id: string) => api.deleteSpeedTest(id),
+    onSuccess: refresh,
   });
   const busy = start.isPending || jobBusy(job.data);
   const rows = tests.data ?? [];
@@ -356,6 +362,7 @@ function SpeedTestCard() {
                 <th className="num">Word pieces a second</th>
                 <th className="num">Peak memory</th>
                 <th>When</th>
+                <th>Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -371,12 +378,25 @@ function SpeedTestCard() {
                       : gigabytes(test.peak_memory_bytes)}
                   </td>
                   <td className="muted">{relativeDate(test.created_at)}</td>
+                  <td>
+                    <ConfirmButton
+                      label="Delete"
+                      confirmLabel="Delete speed test"
+                      disabled={remove.isPending}
+                      onConfirm={() => remove.mutate(test.id)}
+                    />
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
+      {remove.error ? (
+        <div className="card-body">
+          <Notice tone="bad">{remove.error.message}</Notice>
+        </div>
+      ) : null}
     </Card>
   );
 }

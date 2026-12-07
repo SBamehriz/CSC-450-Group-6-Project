@@ -1040,6 +1040,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/api/speed-tests/{test_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /** Delete Speed Test */
+    delete: operations['delete_speed_test_api_speed_tests__test_id__delete'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/api/estimate': {
     parameters: {
       query?: never;
@@ -1103,6 +1120,23 @@ export interface paths {
     /** Start Prompt Comparison */
     post: operations['start_prompt_comparison_api_prompt_comparisons_post'];
     delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/benchmarks/runs/{job_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /** Delete Benchmark Run */
+    delete: operations['delete_benchmark_run_api_benchmarks_runs__job_id__delete'];
     options?: never;
     head?: never;
     patch?: never;
@@ -1484,6 +1518,25 @@ export interface components {
        * @default false
        */
       stopped: boolean;
+      /**
+       * Runs
+       * @default []
+       */
+      runs: components['schemas']['BenchmarkRun'][];
+    };
+    /** BenchmarkRun */
+    BenchmarkRun: {
+      /**
+       * Job Id
+       * Format: uuid
+       */
+      job_id: string;
+      /** Finished At */
+      finished_at: string | null;
+      /** Benchmarks */
+      benchmarks: number;
+      /** Limit */
+      limit: number | null;
     };
     /** BenchmarkScore */
     BenchmarkScore: {
@@ -5777,6 +5830,35 @@ export interface operations {
       };
     };
   };
+  delete_speed_test_api_speed_tests__test_id__delete: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        test_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
   estimate_api_estimate_post: {
     parameters: {
       query?: never;
@@ -5895,6 +5977,35 @@ export interface operations {
         content: {
           'application/json': components['schemas']['JobOut'];
         };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  delete_benchmark_run_api_benchmarks_runs__job_id__delete: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        job_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
       };
       /** @description Validation Error */
       422: {

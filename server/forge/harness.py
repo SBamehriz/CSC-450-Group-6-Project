@@ -458,9 +458,13 @@ def _answer(part: str, row: dict) -> dict:
     }
 
 
+def answers_folder(job_id: uuid.UUID | str) -> Path:
+    return get_settings().data_dir / "benchmarks" / "answers" / str(job_id)
+
+
 def answers_file(job_id: uuid.UUID | str, task: str) -> Path:
     name = re.sub(r"[^\w.-]", "_", task)
-    return get_settings().data_dir / "benchmarks" / "answers" / str(job_id) / f"{name}.jsonl"
+    return answers_folder(job_id) / f"{name}.jsonl"
 
 
 def _keep(spot: Path, samples: dict) -> None:

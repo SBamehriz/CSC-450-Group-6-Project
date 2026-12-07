@@ -177,6 +177,7 @@ it('shows each score with its interval and the chance level', async () => {
           refused: [],
           failed: [],
           stopped: false,
+          runs: [],
         },
       }),
     ],
@@ -463,6 +464,7 @@ it('shows bits per byte as a plain number, not a percent', async () => {
       refused: [],
       failed: [],
       stopped: false,
+      runs: [],
     },
   });
   const row = (await screen.findByRole('cell', { name: 'WikiText' })).closest('tr');
@@ -499,6 +501,7 @@ const result = (change: Partial<BenchmarkResult> = {}): BenchmarkResult => ({
   refused: [],
   failed: [],
   stopped: false,
+  runs: [],
   ...change,
 });
 
@@ -663,6 +666,35 @@ it('says when a run stopped early and which benchmarks gave no score', async () 
   );
 });
 
+const runs = [
+  { job_id: 'job-2', finished_at: '2026-11-02T00:00:00Z', benchmarks: 1, limit: 40 },
+  { job_id: 'job-1', finished_at: '2026-11-01T00:00:00Z', benchmarks: 2, limit: null },
+];
+
+it('lists the runs of a model and deletes one after you confirm', async () => {
+  const remove = vi.spyOn(api, 'deleteBenchmarkRun').mockResolvedValue(undefined);
+  showOne({ benchmark: result({ runs }) });
+  expect(await screen.findByText('Runs')).toBeTruthy();
+  const quick = (await screen.findByRole('cell', { name: 'First 40' })).closest('tr');
+  const row = within(quick as HTMLElement);
+  fireEvent.click(row.getByRole('button', { name: 'Delete' }));
+  expect(remove).not.toHaveBeenCalled();
+  const compared = vi.mocked(api.compare).mock.calls.length;
+  fireEvent.click(row.getByRole('button', { name: 'Delete run' }));
+  await waitFor(() => expect(remove).toHaveBeenCalledWith('job-2'));
+  await waitFor(() => expect(vi.mocked(api.compare).mock.calls.length).toBeGreaterThan(compared));
+});
+
+it('says why a run could not be deleted', async () => {
+  vi.spyOn(api, 'deleteBenchmarkRun').mockRejectedValue(
+    new ApiError(409, 'busy', 'This run is still going. Stop it first.'),
+  );
+  showOne({ benchmark: result({ runs: runs.slice(0, 1) }) });
+  fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Delete run' }));
+  expect(await screen.findByText('This run is still going. Stop it first.')).toBeTruthy();
+});
+
 it('shows the wrong answers to a choices question, and the right ones', async () => {
   const look = vi
     .spyOn(api, 'benchmarkAnswers')
@@ -738,6 +770,28 @@ function showTwo() {
   });
   open(<ComparePage />, '/compare/benchmarks?model=ours&with=theirs');
 }
+
+it('names the runs of each model when two are compared', async () => {
+  vi.spyOn(api, 'benchmarkPairs').mockResolvedValue({
+    both: 1,
+    only_first: 0,
+    only_second: 0,
+    neither: 0,
+    clear: false,
+  });
+  vi.spyOn(api, 'compare').mockResolvedValue({
+    models: [
+      side('ours', { benchmark: result({ runs: runs.slice(0, 1) }) }),
+      side('theirs', { benchmark: result({ runs }) }),
+    ],
+    prompt_runs: [],
+    loss_same_text: null,
+    bits_same_text: null,
+  });
+  open(<ComparePage />, '/compare/benchmarks?model=ours&with=theirs');
+  expect(await screen.findByText('Runs: ours model')).toBeTruthy();
+  expect(screen.getByText('Runs: theirs model')).toBeTruthy();
+});
 
 it('compares two models question by question', async () => {
   const pairs = vi

@@ -129,6 +129,29 @@ it('runs a speed test and shows its progress', async () => {
   );
 });
 
+it('deletes a speed test after you confirm, and reads the list again', async () => {
+  const list = vi.mocked(api.listSpeedTests).mockResolvedValue([
+    {
+      id: 'test-1',
+      preset: null,
+      shape: null,
+      sequences_per_step: 4,
+      device_name: 'CPU',
+      tokens_per_sec: 1200,
+      peak_memory_bytes: null,
+      created_at: '2026-11-01T00:00:00Z',
+    } as never,
+  ]);
+  const remove = vi.spyOn(api, 'deleteSpeedTest').mockResolvedValue(undefined);
+  open(<ComputerPage />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+  expect(remove).not.toHaveBeenCalled();
+  const read = list.mock.calls.length;
+  fireEvent.click(screen.getByRole('button', { name: 'Delete speed test' }));
+  await waitFor(() => expect(remove).toHaveBeenCalledWith('test-1'));
+  await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(read));
+});
+
 it('deletes saved browser chats only after confirmation', async () => {
   window.localStorage.setItem('forge.chat.v1', 'saved chat');
   window.localStorage.setItem('forge.other.setting', 'keep this');

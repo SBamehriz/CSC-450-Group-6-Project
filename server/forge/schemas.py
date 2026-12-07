@@ -751,6 +751,14 @@ class BenchmarkScore(BaseModel):
     note: str | None = None
 
 
+class BenchmarkRun(BaseModel):
+    job_id: uuid.UUID
+    finished_at: datetime | None
+    # how many benchmarks it scored
+    benchmarks: int
+    limit: int | None
+
+
 class BenchmarkResult(BaseModel):
     # the newest run; scores of earlier runs on the same save point are kept beside it
     job_id: uuid.UUID
@@ -763,6 +771,8 @@ class BenchmarkResult(BaseModel):
     # the newest run's benchmarks that gave no score, with the reason
     failed: list[BenchmarkRefusal] = []
     stopped: bool = False
+    # every run that holds scores, newest first
+    runs: list[BenchmarkRun] = []
 
 
 class BenchmarkFound(BaseModel):
